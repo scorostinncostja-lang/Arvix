@@ -738,7 +738,7 @@ class Core:
         return self._note_event(result, "append" if append else ("force" if force else "write"), source)
 
     def write_block(self, rel: str, name: str, content: str, *, create_with: str = "", source: str = "claude") -> dict[str, Any]:
-        from arvix.vault import VaultConflict, VaultError
+        from arvix.vault import VaultConflict, VaultError, sha
 
         try:
             with self.tx():
@@ -747,9 +747,10 @@ class Core:
                 previous = self.state.note_blocks.get((path, name))
                 result = vault.write_block(path, name, content, create_with=create_with, previous=previous)
                 result["owned"] = result["created"] or self.state.notes.get(path) == result["before"]
+                body = content.strip()
                 self.emit("note_written", {"path": path, "sha": result["sha"], "owned": result["owned"],
                                            "created": result["created"], "mode": f"block:{name}",
-                                           "block_text": content.strip()}, source=source)
+                                           "block_snapshot": {"anchor": body[:64], "size": len(body), "sha": sha(body)}}, source=source)
                 return result
         except VaultConflict as exc:
             if source == "l0":

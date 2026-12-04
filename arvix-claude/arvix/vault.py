@@ -166,17 +166,24 @@ def set_frontmatter(text: str, values: dict[str, Any], *, only_empty: bool = Tru
     return "---\n" + "\n".join(out) + "\n---\n" + body
 
 
-def replace_block(text: str, name: str, content: str, previous: str | None = None) -> str:
+def replace_block(text: str, name: str, content: str, previous: dict[str, Any] | None = None) -> str:
     """Replace the exact complete lines recorded in the journal, preserving surrounding prose."""
     body = content.strip()
     if not body:
         raise VaultError("Содержимое блока пусто")
     if previous is not None:
-        hits = list(re.finditer(r"^" + re.escape(previous) + r"$", text, re.MULTILINE))
-        if len(hits) != 1:
+        # A bounded anchor keeps the journal small, including when exporting the journal itself.
+        matches = []
+        size = previous["size"]
+        for candidate in re.finditer(r"^" + re.escape(previous["anchor"]), text, re.MULTILINE):
+            start = candidate.start()
+            stop = start + size
+            if (stop == len(text) or text[stop:stop + 1] == "\n") and sha(text[start:stop]) == previous["sha"]:
+                matches.append((start, stop))
+        if len(matches) != 1:
             raise VaultConflict(name, text)
-        match = hits[0]
-        return text[:match.start()] + body + text[match.end():]
+        start, stop = matches[0]
+        return text[:start] + body + text[stop:]
 
     for start, end in ((f"%% arvix:{name} %%", f"%% /arvix:{name} %%"),
                        (f"<!-- arvix:{name} -->", f"<!-- /arvix:{name} -->")):
@@ -389,7 +396,7 @@ class Vault:
         owned = not existed or force or was_owned
         return {"path": self.rel(path), "created": not existed, "sha": sha(final), "backup": backup, "owned": owned}
 
-    def write_block(self, rel: str, name: str, content: str, *, create_with: str = "", previous: str | None = None) -> dict[str, Any]:
+    def write_block(self, rel: str, name: str, content: str, *, create_with: str = "", previous: dict[str, Any] | None = None) -> dict[str, Any]:
         """Обновляет только свой блок внутри любой заметки (или создаёт заметку)."""
         if not str(rel).endswith(".md"):
             rel = f"{rel}.md"

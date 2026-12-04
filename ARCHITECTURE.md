@@ -183,4 +183,4 @@ telegram/bot.py      Bot.handle → владелец? (owner_id) → core.refres
 Большую задачу ведут по плану в `plans/` ([PLANS.md](PLANS.md)) — так её может продолжить второй агент.
 Поменял карту (новый модуль, процесс, точка входа, инвариант) — обнови этот файл в том же PR.
 
-В учебном режиме `telegram/bot.py` обрабатывает `/learn`, `/worksheet` и `/pace`. `worksheet.py` формирует A4 PDF, `pace.py` сравнивает совместный темп целей с бюджетом. `State.note_blocks` восстанавливает последние записанные фрагменты из `note_written.block_text`, чтобы обновлять Markdown без скрытых границ.
+В учебном режиме `telegram/bot.py` обрабатывает `/learn`, `/worksheet` и `/pace`. `worksheet.py` формирует A4 PDF, `pace.py` сравнивает совместный темп целей с бюджетом. `State.note_blocks` восстанавливает короткие снимки фрагментов из `note_written.block_snapshot`, чтобы обновлять Markdown без скрытых границ.
