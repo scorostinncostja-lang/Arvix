@@ -47,6 +47,17 @@ from arvix.telegram import fmt
 from arvix.telegram import templates as tpl
 from arvix.telegram.api import TelegramAPI, TelegramError
 
+LESSON_RULES = """Режим обучения. Используй историю текущей темы. Уточни неизвестные цель, срок,
+текущий уровень и пример задания. Предложи краткий маршрут и веди по одному упражнению.
+После вопроса остановись и дождись попытки. Затем укажи точное место ошибки, дай одну подсказку
+и попроси повторить. Для проверки переноса предложи новый пример без подсказки.
+Атомарную заметку ученик пишет своими словами. Для языка проверь собственную фразу в новой ситуации.
+Для музыки отделяй смену аккорда, ритм и вокал. Уточни, где сбился, если записи исполнения нет.
+Сверяй срок с остальными целями, недельным бюджетом и фактическими отчётами из контекста.
+Укажи, какой блок переносится, если времени мало. Длительность впервые оцени диапазоном,
+пересмотри после замера. Покажи факт из отчёта, возможную причину и один проверяемый шаг.
+Не приписывай человеку лень, не выдумывай биографии и результаты. Для печати предложи /worksheet."""
+
 log = logging.getLogger("arvix.telegram")
 AWAIT = "tg_await"
 LAST_TEXT = "tg_last_text"
@@ -1353,6 +1364,9 @@ class Bot:
             # Звонка в приложении больше нет (D52) — озвучивать ответ целиком некому.
             extra += ("\n<dictated>Человек надиктовал это голосом; распознавание могло исказить слова — понимай по смыслу. "
                       "Ответ он прочитает текстом: обычный ответ по правилам канала, не пересказ для слуха.</dictated>")
+        lesson = core.store.kv_get("lesson_topic") if core.state.mentor_enabled and core.effective_mode() != "red" else None
+        if lesson:
+            extra += "\n" + LESSON_RULES + "\nТема занятия: " + lesson
         if core.store.kv_get("answer_mode"):
             core.store.kv_del("answer_mode")
             extra += "\n<answer_mode>Человек запросил готовый ответ. Дай полный ответ с источниками и action learning_question с direct=true.</answer_mode>"
@@ -1373,6 +1387,8 @@ class Bot:
         if seen := self.messenger_block():
             extra += "\n" + seen
         allowed = action_intent.allowed_actions(text, ACTION_TYPES)
+        if lesson:
+            allowed = set(allowed) - {"note", "write_note", "task_guide"}
         blocked = sorted(set(ACTION_TYPES) - allowed)
         if blocked:
             extra += ("\n<action_permissions>На эту реплику код отклонит: " + ", ".join(blocked)
@@ -1762,6 +1778,48 @@ class Bot:
             self.on_menu("add")
             return
         self.quick_add(fields)
+
+    def cmd_learn(self, rest: str) -> None:
+        if rest.casefold() in {"off", "стоп", "выкл"}:
+            self.core.store.kv_del("lesson_topic")
+            self.send("Занятие завершено.")
+            return
+        if not self.core.state.mentor_enabled or self.core.effective_mode() == "red":
+            self.send("Сейчас действует мягкий режим. Занятие можно продолжить позже.")
+            return
+        if not rest:
+            self.send("Напиши /learn и тему, например /learn Уравнения для ОГЭ.")
+            return
+        self.core.store.kv_set("lesson_topic", rest[:160])
+        self.converse("Начнём занятие по теме: " + rest[:160])
+
+    def cmd_worksheet(self, rest: str) -> None:
+        from arvix import worksheet
+
+        if not self.core.state.mentor_enabled or self.core.effective_mode() == "red":
+            self.send("Сейчас действует мягкий режим. Лист практики можно запросить позже.")
+            return
+        topic = (rest or self.core.store.kv_get("lesson_topic") or "").strip()[:160]
+        if not topic or self.channel != "telegram":
+            self.send("Для печатного листа напиши в Telegram /worksheet и тему.")
+            return
+        with self.typing_kept():
+            result = self.brain.ask(system="Составь 3 самостоятельных упражнения по теме на русском. "
+                                    "Укажи полные условия, без решений и ответов. Последнее проверяет перенос. "
+                                    "Используй только относящиеся к теме ошибки из истории. Не выдумывай источники.",
+                                    prompt=topic + "\n" + "\n".join(self.history()[-8:]),
+                                    role="learning", schema=worksheet.SCHEMA)
+        try:
+            exercises = (result or {}).get("exercises")
+            data = worksheet.render(topic, exercises)
+        except (ValueError, OSError) as exc:
+            self.send("PDF не создан. " + str(exc))
+            return
+        try:
+            self.api.upload("sendDocument", {"document": ("practice.pdf", data, "application/pdf")},
+                            chat_id=self.owner, caption="Реши от руки. Пришли попытку и укажи, где возник вопрос.")
+        except TelegramError:
+            self.send("Telegram не принял PDF. Повтори /worksheet с этой темой.")
 
     def cmd_answer(self, rest: str) -> None:
         self.core.store.kv_set("answer_mode", True)
