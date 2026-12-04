@@ -1,10 +1,14 @@
 import shutil
 import subprocess
+import threading
+from urllib.request import urlopen
 from unittest.mock import patch
 
 from arvix.core import ArvixError
 from arvix.pace import estimate
 from arvix.telegram.bot import Bot
+from arvix.web.hub import Hub
+from arvix.web.server import Server, WebApp, make_handler
 from arvix.worksheet import render
 from tests.helpers import ArvixCase
 from tests.test_telegram import FakeAPI, FakeBrain, OWNER
@@ -52,6 +56,19 @@ class CoachTests(ArvixCase):
         self.assertTrue(document[1].startswith(b"%PDF-"))
         bot.on_command("/learn стоп")
         self.assertIsNone(self.core.store.kv_get("lesson_topic"))
+
+    def test_web_starts_and_serves_app(self):
+        app = WebApp(self.core.cfg, Hub(), core=self.core)
+        with Server(("127.0.0.1", 0), make_handler(app)) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                with urlopen(f"http://127.0.0.1:{server.server_port}/", timeout=5) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertIn(b"<html", response.read().lower())
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_pdf_text_and_pages(self):
         pdf = render("Алгебра", ["Первое упражнение", "Второе упражнение"])

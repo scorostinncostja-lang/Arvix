@@ -524,6 +524,12 @@ class Bot:
             return
         if waiting and self.on_await(waiting, text):
             return
+        if text.casefold() in {"закончи занятие", "выйди из режима обучения"}:
+            self.cmd_learn("стоп")
+            return
+        if entry := re.fullmatch(r"(?:научи меня|хочу научиться|начнём занятие по теме)\s+(.+)", text, re.I | re.S):
+            self.cmd_learn(entry[1])
+            return
         self.converse(text, voice=voice)
 
     def on_voice(self, media: dict[str, Any], sent_at: float | None = None) -> None:
@@ -1825,10 +1831,14 @@ class Bot:
             self.send("PDF не создан. " + str(exc))
             return
         try:
-            self.api.upload("sendDocument", {"document": ("practice.pdf", data, "application/pdf")},
-                            chat_id=self.owner, caption="Реши от руки. Пришли попытку и укажи, где возник вопрос.")
+            receipt = self.api.upload("sendDocument", {"document": ("practice.pdf", data, "application/pdf")},
+                                      chat_id=self.owner, caption="Реши от руки. Пришли попытку и укажи, где возник вопрос.")
         except TelegramError:
             self.send("Telegram не принял PDF. Повтори /worksheet с этой темой.")
+            return
+        self.core.message_out("Лист практики · " + topic + "\n" + "\n".join(
+            f"{i}. {item}" for i, item in enumerate(exercises, 1)), channel=self.channel,
+            tg_id=self.tg_id(receipt.get("message_id")))
 
     def cmd_answer(self, rest: str) -> None:
         self.core.store.kv_set("answer_mode", True)
