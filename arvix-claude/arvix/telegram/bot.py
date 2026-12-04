@@ -524,6 +524,12 @@ class Bot:
             return
         if waiting and self.on_await(waiting, text):
             return
+        if sheet := re.fullmatch(r"(?:дай|сделай|пришли)\s+(?:мне\s+)?(?:pdf|пдф)(?:\s+по теме\s+(.+))?[.!]?", text, re.I | re.S):
+            self.cmd_worksheet(sheet[1] or "")
+            return
+        if pace := re.fullmatch(r"рассчитай темп[:\s]+(.+)", text, re.I | re.S):
+            self.cmd_pace(pace[1].strip())
+            return
         if text.casefold() in {"закончи занятие", "выйди из режима обучения"}:
             self.cmd_learn("стоп")
             return

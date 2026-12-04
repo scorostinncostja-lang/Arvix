@@ -1,7 +1,5 @@
 name: Learning coach checks
 on:
-  push:
-    branches: ['codex/learning-coach']
   pull_request:
     paths:
       - 'arvix-claude/**'
@@ -15,11 +13,11 @@ jobs:
       run:
         working-directory: arvix-claude
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - run: sudo apt-get update -qq && sudo apt-get install -y libcairo2 fonts-dejavu-core poppler-utils
+      - run: sudo apt-get update -qq && sudo apt-get install -y libcairo2 fonts-dejavu-core poppler-utils ffmpeg
       - run: python -m pip install ruff==0.11.13
       - run: ruff check --select E9,F63,F7,F82 arvix tests
       - run: python scripts/build_assets.py --check

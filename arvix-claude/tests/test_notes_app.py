@@ -207,7 +207,7 @@ class DaySummaryTest(ArvixCase):
         self.assertNotIn("<!--", text)
         self.assertEqual(parse_frontmatter(text)["focus_minutes"], "0")  # после разбора — и ноль
 
-    def test_old_html_block_is_replaced_by_obsidian_comment_block(self) -> None:
+    def test_old_html_boundaries_are_removed_and_unverified_text_is_preserved(self) -> None:
         use_template(self, OWNER_TEMPLATE)
         rel = daily_note.ensure(self.core, self.core.today())
         path = self.vault / rel
@@ -216,6 +216,7 @@ class DaySummaryTest(ArvixCase):
         daily_note.sync(self.core, self.core.today())
         text = path.read_text(encoding="utf-8")
         self.assertNotIn("<!-- arvix", text)
-        self.assertNotIn("старое", text)
-        self.assertEqual(text.count("%% arvix:день %%"), 1)
+        self.assertIn("старое", text)
+        self.assertNotIn("%% arvix:", text)
+        self.assertEqual(text.count("## Итог дня · Arvix"), 1)
         self.assertIn("моя строка", text)
