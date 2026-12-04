@@ -79,7 +79,7 @@ CREATE TABLE runtime (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 | `debrief_completed` | `date, answers, conclusion` | человек, модель |
 | `learning_question` | `question, mode (hint·direct)` | модель |
 | `note_captured` | `text, path` — Inbox | человек, модель |
-| `note_written` | `path, sha, owned, mode, created, backup` — чтобы отличать свои заметки от чужих; `mode = edit \| create` — правка человека из приложения (`owned = false`) | l0, человек |
+| `note_written` | `path, sha, owned, mode, created, backup`; для блока `block_snapshot` (первые 64 символа, размер, хэш) — чтобы отличать свои заметки от чужих; `mode = edit \| create` — правка человека из приложения (`owned = false`) | l0, человек |
 
 Шаги к задаче (D62): `task_guide` — `id, steps[{do, tool, min}], done, save, note, note_path` → `Task.guide`; пишет голова
 (источник `l1`, из приложения — `web`), проверяет `guide.clean`.
@@ -189,7 +189,7 @@ Arvix работает **в структуре хранилища человек
 
 Правила записи — код (`vault.py`), не обещание:
 - новую заметку можно создать в любой папке, кроме служебных (`.obsidian`, `.trash`, `.git`…); путь вне хранилища отклоняется;
-- в чужую заметку — только дописать в конец (`append`) или обновить **свой** помеченный блок `%% arvix:имя %% … %% /arvix:имя %%` (комментарий Obsidian, человеку не виден; старые `<!-- arvix:… -->` заменяются); текст человека вне блока не трогается;
+- в чужую заметку можно дописать текст или обновить один однозначно найденный блок по снимку из журнала; ручные правки сохраняются;
 - перезаписать целиком — только свою заметку, которую человек с тех пор не менял (сверка sha из `note_written`), либо по явному согласию (`force`); перед перезаписью — копия в `05_System/Арвикс/_backup/`;
 - удалять Arvix не умеет вообще.
 
