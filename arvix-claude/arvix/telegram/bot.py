@@ -1688,7 +1688,8 @@ class Bot:
 
     def on_command(self, text: str) -> None:
         self.log_in(text)
-        head, _, rest = text.partition(" ")
+        parts = text.split(maxsplit=1)
+        head, rest = parts[0], parts[1] if len(parts) == 2 else ""
         name = head[1:].split("@")[0].lower()
         handler = getattr(self, f"cmd_{name}", None)
         if handler is None:
@@ -1778,6 +1779,14 @@ class Bot:
             self.on_menu("add")
             return
         self.quick_add(fields)
+
+    def cmd_pace(self, rest: str) -> None:
+        from arvix.pace import estimate
+
+        if self.core.effective_mode() == "red" or not self.core.state.mentor_enabled:
+            self.send("К планированию можно вернуться после восстановления.")
+            return
+        self.send(estimate(self.core, rest))
 
     def cmd_learn(self, rest: str) -> None:
         if rest.casefold() in {"off", "стоп", "выкл"}:

@@ -1,0 +1,64 @@
+import shutil
+import subprocess
+from unittest.mock import patch
+
+from arvix.core import ArvixError
+from arvix.pace import estimate
+from arvix.telegram.bot import Bot
+from arvix.worksheet import render
+from tests.helpers import ArvixCase
+from tests.test_telegram import FakeAPI, FakeBrain, OWNER
+
+
+class CoachTests(ArvixCase):
+    def test_blocks_survive_restart_and_respect_edits(self):
+        path = self.vault / "Автор.md"
+        path.write_text("# Автор\n")
+        self.core.write_block("Автор.md", "setup", "первая запись")
+        self.core.close()
+        self.core = self.make_core()
+        self.core.write_block("Автор.md", "setup", "вторая запись")
+        self.assertEqual(path.read_text(), "# Автор\n\nвторая запись\n")
+        path.write_text("# Автор\n\nмой новый текст\n")
+        with self.assertRaises(ArvixError):
+            self.core.write_block("Автор.md", "setup", "третья запись")
+        self.assertIn("мой новый текст", path.read_text())
+
+    def test_migration_preserves_legacy_body(self):
+        path = self.vault / "Old.md"
+        path.write_text("до\n%% arvix:setup %%\nмой текст\n%% /arvix:setup %%\nпосле\n")
+        self.core.write_block("Old.md", "setup", "обновление")
+        self.core.write_block("Old.md", "setup", "новее")
+        self.assertEqual(path.read_text(), "до\nмой текст\n\nновее\nпосле\n")
+
+    def test_pace_shares_a_single_budget(self):
+        out = estimate(self.core, "2026-11-03 120 Математика\n2026-11-02 30 Гитара")
+        self.assertIn("60 мин/день", out)
+        self.assertIn("Всего до воскресенья: 150 мин", out)
+
+    def test_lesson_rejects_note_and_delivers_pdf(self):
+        api, brain = FakeAPI(), FakeBrain()
+        bot = Bot(self.core, api, brain, OWNER)
+        brain.answers.append({"reply": "Напиши свою мысль.", "actions": [
+            {"type": "write_note", "path": "Математика.md", "text": "готовый ответ"}]})
+        bot.on_command("/learn Уравнения")
+        self.assertFalse((self.vault / "Математика.md").exists())
+        self.assertIn("Режим обучения", brain.calls[0]["raw_prompt"])
+        brain.answers.append({"exercises": ["Найди корень уравнения 3x = 12."]})
+        with patch.object(api, "upload", create=True) as upload:
+            bot.on_command("/worksheet")
+        document = upload.call_args.args[1]["document"]
+        self.assertEqual(document[2], "application/pdf")
+        self.assertTrue(document[1].startswith(b"%PDF-"))
+        bot.on_command("/learn стоп")
+        self.assertIsNone(self.core.store.kv_get("lesson_topic"))
+
+    def test_pdf_text_and_pages(self):
+        pdf = render("Алгебра", ["Первое упражнение", "Второе упражнение"])
+        if shutil.which("pdftotext"):
+            extracted = subprocess.run(["pdftotext", "-", "-"], input=pdf, capture_output=True, check=True).stdout.decode()
+            self.assertIn("Первое упражнение", extracted)
+            self.assertIn("Второе упражнение", extracted)
+            self.assertEqual(extracted.count("\f"), 2)
+        with self.assertRaises(ValueError):
+            render("Тема", [])
