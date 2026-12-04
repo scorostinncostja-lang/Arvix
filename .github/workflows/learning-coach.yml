@@ -1,5 +1,7 @@
 name: Learning coach checks
 on:
+  push:
+    branches: ['codex/learning-coach']
   pull_request:
     paths:
       - 'arvix-claude/**'
