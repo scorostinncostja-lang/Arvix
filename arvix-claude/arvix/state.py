@@ -102,6 +102,7 @@ class State:
     study_focus: dict[str, dict[str, Any]] = field(default_factory=dict)
     ink: dict[str, dict[str, Any]] = field(default_factory=dict)  # конспекты от руки (D66): путь заметки → страницы и расшифровка
     safety: list[dict[str, Any]] = field(default_factory=list)
+    note_blocks: dict[tuple[str, str], str] = field(default_factory=dict)
     notes: dict[str, str] = field(default_factory=dict)  # заметки Arvix: путь → хэш последней записи
     budget: dict[str, Any] = field(default_factory=dict)
     # Как в мессенджере (D52): реакция человека на сообщение (id события → эмодзи) и до какого сообщения он прочитал
@@ -359,6 +360,8 @@ class State:
         self.recovery_until = p.get("until")
 
     def _on_note_written(self, ev: Event, p: dict, day: Day) -> None:
+        if "block_text" in p:
+            self.note_blocks[(p["path"], p["mode"][6:])] = p["block_text"]
         if p.get("owned"):
             self.notes[p["path"]] = p["sha"]
         else:

@@ -4,8 +4,7 @@ Arvix работает прямо в структуре хранилища (це
 отчёты — по местам из [vault_paths]), а не в отдельной папке. Правила записи — код:
 
 - создать новую заметку можно в любой папке, кроме служебных;
-- в чужую заметку — только дописать в конец или обновить свой помеченный блок
-  %% arvix:имя %% … %% /arvix:имя %% (комментарий Obsidian — человеку не виден), текст вне блока не трогается;
+- в чужой заметке обновляется только неизменённый фрагмент, сохранённый в журнале;
 - перезаписать целиком — только свою заметку, которую человек с тех пор не менял
   (сверка хэша), либо по явному согласию (force); перед перезаписью — бэкап;
 - удалять Arvix не умеет вообще;
@@ -167,17 +166,33 @@ def set_frontmatter(text: str, values: dict[str, Any], *, only_empty: bool = Tru
     return "---\n" + "\n".join(out) + "\n---\n" + body
 
 
-def replace_block(text: str, name: str, content: str) -> str:
-    """Свой блок внутри заметки. Метки — комментарии Obsidian %% … %%: в режиме чтения и
-    в Live Preview их не видно. Старые HTML-метки <!-- arvix:… --> заменяются новыми."""
-    start, end = f"%% arvix:{name} %%", f"%% /arvix:{name} %%"
-    block = f"{start}\n{content.strip()}\n{end}"
-    for old_start, old_end in ((start, end), (f"<!-- arvix:{name} -->", f"<!-- /arvix:{name} -->")):
-        if old_start in text and old_end in text:
-            head, _, rest = text.partition(old_start)
-            _, _, tail = rest.partition(old_end)
-            return head + block + tail
-    return text.rstrip("\n") + "\n\n" + block + "\n"
+def replace_block(text: str, name: str, content: str, previous: str | None = None) -> str:
+    """Replace the exact complete lines recorded in the journal, preserving surrounding prose."""
+    body = content.strip()
+    if not body:
+        raise VaultError("Содержимое блока пусто")
+    if previous is not None:
+        hits = list(re.finditer(r"^" + re.escape(previous) + r"$", text, re.MULTILINE))
+        if len(hits) != 1:
+            raise VaultConflict(name, text)
+        match = hits[0]
+        return text[:match.start()] + body + text[match.end():]
+
+    for start, end in ((f"%% arvix:{name} %%", f"%% /arvix:{name} %%"),
+                       (f"<!-- arvix:{name} -->", f"<!-- /arvix:{name} -->")):
+        lines = text.splitlines(keepends=True)
+        starts = [i for i, line in enumerate(lines) if line.strip() == start]
+        ends = [i for i, line in enumerate(lines) if line.strip() == end]
+        if starts or ends:
+            if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
+                raise VaultConflict(name, text)
+            left, right = starts[0], ends[0]
+            old = "".join(lines[left + 1:right]).rstrip("\n")
+            # No historic snapshot exists. Retain anything we can't verify.
+            middle = old + "\n\n" + body if old and old != body else body
+            return "".join(lines[:left]) + middle + "\n" + "".join(lines[right + 1:])
+    separator = ("\n" if text.endswith("\n") else "\n\n") if text else ""
+    return text + separator + body + "\n"
 
 
 MONTHS = ("январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь")
@@ -374,7 +389,7 @@ class Vault:
         owned = not existed or force or was_owned
         return {"path": self.rel(path), "created": not existed, "sha": sha(final), "backup": backup, "owned": owned}
 
-    def write_block(self, rel: str, name: str, content: str, *, create_with: str = "") -> dict[str, Any]:
+    def write_block(self, rel: str, name: str, content: str, *, create_with: str = "", previous: str | None = None) -> dict[str, Any]:
         """Обновляет только свой блок внутри любой заметки (или создаёт заметку)."""
         if not str(rel).endswith(".md"):
             rel = f"{rel}.md"
@@ -382,8 +397,11 @@ class Vault:
         path.parent.mkdir(parents=True, exist_ok=True)
         existed = path.exists()
         text = path.read_text(encoding="utf-8", errors="replace") if existed else create_with
-        path.write_text(replace_block(text, name, content), encoding="utf-8")
-        return {"path": self.rel(path), "created": not existed, "sha": sha(path.read_text(encoding="utf-8")), "owned": not existed}
+        updated = replace_block(text, name, content, previous if existed else None)
+        if updated != text or not existed:
+            path.write_text(updated, encoding="utf-8")
+        return {"path": self.rel(path), "created": not existed, "sha": sha(updated),
+                "before": sha(text) if existed else None, "owned": not existed}
 
     def update_text(self, rel: str, transform: Any, *, owned_sha: str | None = None) -> dict[str, Any]:
         """Точечная правка (заполнить пустые поля frontmatter), текст человека не трогается."""
