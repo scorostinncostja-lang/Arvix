@@ -54,6 +54,9 @@ class CoachTests(ArvixCase):
         document = upload.call_args.args[1]["document"]
         self.assertEqual(document[2], "application/pdf")
         self.assertTrue(document[1].startswith(b"%PDF-"))
+        bot.on_text("Итог занятия 2 из 3, ошибка в знаке")
+        self.assertIn("Следующее повторение", api.last)
+        self.assertEqual(self.core.state.study_focus["уравнения"]["score"]["correct"], 2)
         bot.on_command("/learn стоп")
         self.assertIsNone(self.core.store.kv_get("lesson_topic"))
 

@@ -21,7 +21,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-from arvix import action_intent, guide, interview, load, rules, safety, tools, weather
+from arvix import action_intent, guide, interview, learning_focus, load, rules, safety, tools, weather
 from arvix.memory import Memory, export_transcripts
 from arvix.brain import (
     DEBRIEF_SCHEMA,
@@ -523,6 +523,9 @@ class Bot:
             self.converse(text, voice=voice)
             return
         if waiting and self.on_await(waiting, text):
+            return
+        if self.core.store.kv_get("lesson_topic") and re.match(r"итог занятия\b", text, re.I):
+            self.cmd_result(re.sub(r"^итог занятия[:\s]*", "", text, flags=re.I))
             return
         if sheet := re.fullmatch(r"(?:дай|сделай|пришли)\s+(?:мне\s+)?(?:pdf|пдф)(?:\s+по теме\s+(.+))?[.!]?", text, re.I | re.S):
             self.cmd_worksheet(sheet[1] or "")
@@ -1379,6 +1382,11 @@ class Bot:
         lesson = core.store.kv_get("lesson_topic") if core.state.mentor_enabled and core.effective_mode() != "red" else None
         if lesson:
             extra += "\n" + LESSON_RULES + "\nТема занятия: " + lesson
+            prior = core.state.study_focus.get(learning_focus.topic_key(lesson)) or {}
+            if score := prior.get("score"):
+                extra += f"\nПоследняя самостоятельная попытка: {score['correct']} из {score['total']}."
+            if prior.get("mistakes"):
+                extra += "\nОшибка со слов ученика: " + prior["mistakes"]
         if core.store.kv_get("answer_mode"):
             core.store.kv_del("answer_mode")
             extra += "\n<answer_mode>Человек запросил готовый ответ. Дай полный ответ с источниками и action learning_question с direct=true.</answer_mode>"
@@ -1450,6 +1458,8 @@ class Bot:
             # Текст головы мог сообщить об уже выполненном действии, которое код отклонил.
             reply = ("Давай сначала разберём, что мешает начать."
                      if action_intent.asks_for_conversation(text) else "")
+            if lesson:
+                reply = "Покажи свою попытку. Если застрял, пришли последнюю строку или опиши конкретное движение."
         self.reply(reply, self.receipt(done, failed, warnings), voice_note=voice_note, reply_to=result.get("reply_to"))
         if done:
             self.refresh_panel()
@@ -1813,6 +1823,22 @@ class Bot:
             return
         self.core.store.kv_set("lesson_topic", rest[:160])
         self.converse("Начнём занятие по теме: " + rest[:160])
+
+    def cmd_result(self, rest: str) -> None:
+        topic = self.core.store.kv_get("lesson_topic")
+        if not topic or not self.core.state.mentor_enabled or self.core.effective_mode() == "red":
+            self.send("Для записи результата нужно активное занятие.")
+            return
+        match = re.fullmatch(r"(\d{1,4})\s*(?:/|из)\s*(\d{1,4})(?:[,:;\s]+(.*))?", rest.strip(), re.I | re.S)
+        if not match or not 0 <= int(match[1]) <= int(match[2]) or int(match[2]) == 0:
+            self.send("Напиши, сколько получилось самостоятельно и где была ошибка: «Итог занятия 2 из 3, перепутал знак».")
+            return
+        prior = self.core.state.study_focus.get(learning_focus.topic_key(topic), {})
+        result = learning_focus.run(self, {"action": "record", "topic": topic, "revision": prior.get("revision"),
+                                           "correct": match[1], "total": match[2], "mistakes": match[3] or ""},
+                                    source=self.channel)
+        self.send(f"Записано: {topic}, {match[1]} из {match[2]}. "
+                  + (f"Следующее повторение: {result['review_due']}." if result["review_due"] else "Тема закреплена."))
 
     def cmd_worksheet(self, rest: str) -> None:
         from arvix import worksheet
