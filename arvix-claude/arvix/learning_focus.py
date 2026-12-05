@@ -69,7 +69,11 @@ def topics_view(core):
     out = []
     for key, entry in sorted(core.state.study_focus.items(), key=lambda item: item[1]["revision"], reverse=True):
         history = entry.get("history") or []
+        course = entry.get("course") or {}
         out.append({
+            "course_stage": course.get("stage") if course.get("steps") else None,
+            "course_configured": bool(course.get("goal")),
+            "course_task_ids": [task["id"] for task in course.get("tasks", []) if task],
             "key": key, "title": _display_title(core, key, entry),
             "result": entry.get("result") or "", "score": entry.get("score"),
             "mistakes": entry.get("mistakes") or "", "history": history[-HISTORY:],

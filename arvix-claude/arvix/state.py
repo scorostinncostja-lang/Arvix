@@ -199,6 +199,11 @@ class State:
         # D65: событие несёт только изменённые поля темы — сливаем с прежним; события D63–D64 — полные снимки.
         prior = self.study_focus.get(p["topic"], {})
         entry = {**prior, **p, "revision": ev.id}
+        if "course" in p:
+            turns = (prior.get("course") or {}).get("turns", [])
+            if "course_turn" in p:
+                turns = [*turns, p["course_turn"]]
+            entry["course"] = {**p["course"], "turns": turns}
         if p.get("kind") == "record":
             mark = {"day": p.get("day") or ev.at.date().isoformat(), "score": p.get("score"), "clean": p.get("clean")}
             entry["history"] = [*(prior.get("history") or []), mark][-20:]

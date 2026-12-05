@@ -472,8 +472,7 @@ function bindToday() {
   }));
 }
 
-/* «Обучение» (D65): навигатор, а не репетитор. Код ведёт шаги, тему, итог и повторения;
- * Arvix зовётся только кнопкой «Разобрать» — на вопрос или фото решения. */
+/* Обучение: задачи, маршруты практики и повторения. */
 const LADDER_RU = "ошибки → завтра; чисто → 1 · 3 · 7 · 14 · 30 дней";
 
 function relDay(iso, today) {
@@ -507,7 +506,7 @@ function renderStudy() {
       <span class="grow"><strong>${esc(t.title)}</strong><span class="muted small">${hm(t.duration_min)} · ${t.guide ? `${t.guide.steps.length} ${plural(t.guide.steps.length, "шаг", "шага", "шагов")}` : "без шагов"}</span></span>
       <span class="study-go" aria-hidden="true">›</span></button>`;
   const topicRowHtml = (t) => `<button class="study-row" data-topic="${esc(t.title)}">
-      <span class="grow"><strong>${esc(t.title)}</strong><span class="muted small">${esc(topicMeta(t, d.date)) || "итога ещё нет"}</span></span>
+      <span class="grow"><strong>${esc(t.title)}</strong><span class="muted small">${esc(t.course_stage && t.course_stage !== "done" ? "Продолжить практикум" : topicMeta(t, d.date)) || "итога ещё нет"}</span></span>
       ${trailHtml(t.history.slice(-5))}<span class="study-go" aria-hidden="true">›</span></button>`;
   view.innerHTML = `<section class="study-home">
     <h1>Обучение</h1>
@@ -521,12 +520,12 @@ function renderStudy() {
         <span class="muted small">${t.score ? "прошлый раз " + scoreText(t.score) : ""}${t.mistakes ? (t.score ? " · " : "") + esc(t.mistakes.slice(0, 60)) : ""}</span></span></button>
       ${t.review_task ? `<span class="chip green">в плане</span>` : `<button class="pill" data-plan-review="${esc(t.title)}">В план · 20 мин</button>`}</div>`).join("")}</section>` : ""}
     <div class="study-quick">
-      <button class="study-act" data-quick="help"><b>Разобрать</b><span>вопрос или фото решения</span></button>
+      <button class="study-act" data-quick="help"><b>Практикум</b><span>маршрут, материалы и проверка</span></button>
       <button class="study-act" data-quick="record"><b>Записать занятие</b><span>занимался вне плана</span></button>
       <button class="study-act" data-quick="add"><b>+ Учебная задача</b><span>в план дня</span></button>
     </div>
     <section class="card"><h3>Темы${topics.length ? " · " + topics.length : ""}</h3>
-      ${topics.length ? topics.map(topicRowHtml).join("") : `<p class="muted small">Тема появится после первого итога: сколько верно и где ошибки. Повторения Arvix поставит сам (${LADDER_RU}).</p>`}</section>
+      ${topics.length ? topics.map(topicRowHtml).join("") : `<p class="muted small">Открой практикум, чтобы начать новую тему, или запиши итог уже пройденной.</p>`}</section>
     ${d.tools_note ? '<button class="link" id="study-tools">Мои учебные инструменты ↗</button>' : ""}
   </section>`;
   view.querySelectorAll("[data-study-id]").forEach((b) => { b.onclick = () => { haptic(); openStudy(b.dataset.studyId); }; });
@@ -634,6 +633,8 @@ function recordToast(step) {
 /* Занятие по задаче: текущий шаг крупно, «Сделал» двигает дальше (код, без модели), в конце — итог.
  * Номер шага — только в этом браузере: это указатель, а не факт для журнала. */
 function openStudy(id, topicOverride = "") {
+  const course = (state.data?.study_topics || []).find((topic) => topic.course_task_ids?.includes(id));
+  if (course) return openStudyCourse(course.title);
   const t = findTask(id);
   if (!t) return;
   const steps = t.guide?.steps || [];
@@ -739,53 +740,167 @@ function topicInputHtml(value = "") {
     <datalist id="known-study-topics">${(state.data?.study_topics || []).map((t) => `<option value="${esc(t.title)}"></option>`).join("")}</datalist></div>`;
 }
 
-/* Разбор — единственное место, где зовётся модель. Ничего не записывает в итог. */
-function openStudyHelp({ taskId = null, topic = "", back = null }) {
-  let photo, answer;
-  const draw = (error = "", draft = "") => {
-    openSheet(`<div class="study-session">
-      <h2>Разобрать с Arvix</h2>
-      ${topic ? `<p class="muted small">Тема: ${esc(topic)}</p>` : topicInputHtml()}
-      <div class="field"><label for="sh-q">Что не получается</label>
-        <textarea id="sh-q" rows="4" maxlength="3000" placeholder="Условие и твой ход. Где застрял?">${esc(draft)}</textarea></div>
-      <div class="pills">
-        <label class="pill study-file"><input id="sh-photo" type="file" accept="image/*" hidden>📷 ${photo ? esc(photo.name.slice(0, 18)) : "Фото решения"}</label>
-        ${navigator.mediaDevices?.getUserMedia && window.MediaRecorder ? '<button class="pill" id="sh-mic">Надиктовать</button>' : ""}</div>
-      <button class="btn primary" id="sh-go">Разобрать</button>
-      <p class="muted small" id="sh-status" role="status"></p>
-      ${error ? `<p role="alert" class="study-error">${esc(error)}</p>` : ""}
-      ${answer ? `<div class="card study-answer"><p>${esc(answer.feedback)}</p>
-        ${answer.visual ? `<pre class="study-visual">${esc(answer.visual)}</pre>` : ""}
-        ${answer.next_step ? `<p><b>Дальше:</b> ${esc(answer.next_step)}</p>` : ""}
-        ${answer.source ? `<p class="muted small">${esc(answer.source)}</p>` : ""}</div>` : ""}
-      <div class="pills"><button class="pill" id="sh-back">${back ? "← К занятию" : "Закрыть"}</button></div>
-    </div>`, (root) => {
-      root.querySelector("#sh-back").onclick = () => (back ? back() : closeSheet());
-      const mic = root.querySelector("#sh-mic");
-      if (mic) bindStudyRecorder(mic, root.querySelector("#sh-q"));
-      root.querySelector("#sh-photo").onchange = (e) => { photo = e.target.files[0] || photo; draw("", root.querySelector("#sh-q").value); };
-      root.querySelector("#sh-go").onclick = () => submit(root);
-    });
-  };
-  const submit = async (root) => {
-    const q = root.querySelector("#sh-q").value.trim();
-    const name = topic || root.querySelector("#st-topic-input")?.value.trim() || "";
-    if (!name && !taskId) { toast("Укажи тему"); return; }
-    if (!q && !photo) { root.querySelector("#sh-q").focus(); return; }
-    root.querySelector("#sh-go").disabled = true;
-    root.querySelector("#sh-status").textContent = "Arvix разбирает… 10–60 секунд";
-    const alive = () => root.isConnected && !$("#sheet").classList.contains("hidden");
-    try {
-      const opened = await studyApi({ action: "open", topic: name || undefined }, taskId);
-      const image = photo ? await encodeStudyPhoto(photo) : undefined;
-      const r = await studyApi({ action: "help", topic: opened.title, revision: opened.revision, question: q, photo: image }, taskId);
-      topic = r.title; answer = r.help; photo = undefined;
-      if (alive()) draw("", q);
-    } catch (err) { if (alive()) draw(err.message, q); }
-  };
-  draw();
+let courseScreenId = 0;
+function openStudyHelp({ topic = "", back = null }) {
+  if (topic) return openStudyCourse(topic, back);
+  chooseTopic("", (name) => openStudyCourse(name, back));
 }
 
+async function openStudyCourse(title, back = null) {
+  const id = String(++courseScreenId);
+  const path = `study-course?topic=${encodeURIComponent(title)}`;
+  let snapshot, notes = [], uploadPhoto, draft = "", pollTimer;
+  const current = () => {
+    const screen = $("#sheet .study-course");
+    return screen?.dataset.courseScreen === id && !$("#sheet").classList.contains("hidden") ? screen : null;
+  };
+  const close = () => { clearTimeout(pollTimer); back ? back() : closeSheet(); load(state.tab); };
+  const start = () => openSheet(`<div class="study-session study-course" data-course-screen="${id}"><h2>${esc(title)}</h2>
+    <p role="status">Открываю практикум…</p></div>`);
+  const get = async (withSources = false) => {
+    const data = await api(path + (withSources ? "&sources=1" : ""));
+    if (withSources) notes = data.suggestions || [];
+    return data;
+  };
+  const poll = () => {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(async () => {
+      if (!current()) return;
+      try {
+        snapshot = await get();
+        if (!current()) return;
+        if (snapshot.pending) return poll();
+        draw();
+        load(state.tab);
+      } catch (error) { if (current()) draw(error.message); }
+    }, 1400);
+  };
+  const mutate = async (action, data = {}) => {
+    if (!current()) return;
+    const status = current().querySelector("[data-course-status]");
+    status.textContent = "Сохраняю…";
+    current().querySelectorAll("button, input, textarea").forEach((el) => { el.disabled = true; });
+    try {
+      snapshot = await api("study-course", { json: { action, topic: title, revision: snapshot.revision, ...data } });
+      if (!current()) return;
+      if (action === "attempt" || action === "reflection") { draft = ""; uploadPhoto = undefined; }
+      draw();
+      load(state.tab);
+    } catch (error) { if (current()) draw(error.message); }
+  };
+  const openNote = (notePath) => { closeSheet(); openNoteFromToday(notePath); };
+  const sourceHtml = (source, label) => {
+    if (!source) return "";
+    return source.endsWith(".md") ? `<button class="link small" data-course-note="${esc(source)}">${esc(label)}</button>`
+      : `<a class="link small" data-asset="${esc(source)}" rel="noopener">${esc(label)}</a>`;
+  };
+  function draw(error = "") {
+    const { course, pending, writable } = snapshot;
+    const step = course.steps[course.index];
+    const attempt = ["practice", "transfer"].includes(course.stage) && step;
+    const active = writable && !pending;
+    const stages = { practice: "Практика", transfer: "Новый пример без подсказки", reflection: "Вывод своими словами", done: "Маршрут пройден" };
+    const recent = course.turns.filter((t) => t.step === course.index).slice(-1)[0];
+    const ready = Boolean(course.deadline);
+    openSheet(`<div class="study-session study-course" data-course-screen="${id}">
+      <div><h2>${esc(title)}</h2>${ready ? `<p class="muted small">До ${esc(course.deadline)} · до ${course.minutes} мин на занятие</p>` : ""}</div>
+      ${!writable ? `<p class="muted small">Мягкий режим. Маршрут сохранён.</p>` : ""}
+      ${error || course.error ? `<p role="alert" class="study-error">${esc(error || course.error)}</p>` : ""}
+      <p class="muted small" role="status" data-course-status>${pending ? (course.job.kind === "plan" ? "Арвикс читает материалы и собирает маршрут. Можно закрыть экран." : "Попытка сохранена. Арвикс проверяет её в фоне.") : ""}</p>
+      ${!course.steps.length && active ? `<form data-course-config>
+        <div class="field"><label>Чему хочешь научиться<textarea name="goal" rows="2" required maxlength="500" placeholder="Например, решать задания №1–5 ОГЭ без подсказок">${esc(course.goal)}</textarea></label></div>
+        <div class="field"><label>Что уже получается<textarea name="level" rows="2" required maxlength="500" placeholder="Какие номера решаешь и где обычно застреваешь">${esc(course.level)}</textarea></label></div>
+        <div class="field"><label>К какому сроку<input name="deadline" type="date" required min="${esc(state.data?.date || "")}" value="${esc(course.deadline)}"></label></div>
+        <div class="field"><label>Минут на одно занятие<input name="minutes" type="number" min="10" max="120" required value="${course.minutes}"></label></div>
+        <button class="pill">Сохранить цель</button></form>` : ""}
+      ${step ? `<section class="study-step"><p class="muted small">Занятие ${course.index + 1} из ${course.steps.length} · ${stages[course.stage]}</p>
+          <h3>${esc(step.title)}</h3><p><b>Научиться:</b> ${esc(step.criterion)}</p>
+          ${step.source ? sourceHtml(step.source, `${step.source.split("/").pop()} ${step.locator}`) : ""}
+          ${course.exercise ? `<p class="study-do">${esc(course.exercise)}</p>` : ""}</section>` : ""}
+      ${recent && !pending ? `<section class="card"><p>${esc(recent.evidence)}</p>
+        ${recent.hint && !recent.passed ? `<p><b>Подсказка:</b> ${esc(recent.hint)}</p>` : ""}
+        ${recent.source ? sourceHtml(recent.source, `${recent.source.split("/").pop()} ${recent.locator}`) : ""}</section>` : ""}
+      ${attempt && active ? `<div class="field"><label for="course-attempt">Твоя попытка</label>
+        <textarea id="course-attempt" rows="4" maxlength="3000" placeholder="Покажи ход или напиши, где застрял">${esc(draft || course.last_input?.text || "")}</textarea></div>
+        <div class="pills"><label class="pill study-file"><input id="course-photo" type="file" accept="image/*" hidden>
+          <span>${esc(uploadPhoto?.name || (course.last_input?.photo ? "Фото сохранено · заменить" : "Фото решения"))}</span></label>
+          ${navigator.mediaDevices?.getUserMedia && window.MediaRecorder ? `<button class="pill" data-course-action="mic">Надиктовать</button>` : ""}
+          ${course.sheet ? sourceHtml(course.sheet, "Открыть PDF") : `<button class="pill" data-course-action="worksheet">Лист PDF</button>`}</div>
+        <button class="btn primary" data-course-action="attempt">Отправить попытку</button>` : ""}
+      ${course.stage === "reflection" && active ? `<label class="field">Какое правило сработало и как проверить себя?
+        <textarea id="course-reflection" rows="3" maxlength="2000" placeholder="Объясни своими словами">${esc(draft)}</textarea></label>
+        <label><input id="course-save-note" type="checkbox"> Записать мой вывод в Obsidian</label>
+        <button class="btn primary" data-course-action="reflection">Сохранить вывод и завершить шаг</button>` : ""}
+      ${course.stage === "done" ? `<section class="card"><h3>Маршрут пройден</h3><p>Попытки и выводы сохранены. Повторение появится в списке тем.</p>
+        ${course.reflection_path ? sourceHtml(course.reflection_path, "Открыть мои выводы") : ""}</section>` : ""}
+      ${course.steps.length ? `<details ${course.tasks.length ? "" : "open"}><summary>Маршрут${course.tasks.length ? " в плане" : ""}</summary><ol>
+        ${course.steps.map((item, index) => `<li>${esc(item.title)} · ${item.minutes} мин${course.tasks[index] ? ` · ${esc(course.tasks[index].date)}` : ""}
+          ${index < course.index ? " ✓" : ""}<br><span class="muted small">${esc(item.criterion)}</span></li>`).join("")}</ol>
+          ${active && !course.tasks.length && course.stage !== "done" ? `<button class="pill" data-course-action="schedule">Добавить цель и занятия в план</button>` : ""}</details>` : ""}
+      <details ${!course.steps.length ? "open" : ""}><summary>Материалы · ${course.sources.length}</summary>
+        ${course.sources.map((src, index) => `<div class="pills">${sourceHtml(src.path, src.path.split("/").pop() + (src.path.endsWith(".pdf") ? ` · стр. ${src.page}` : ""))}
+          ${active ? `<button class="link small" data-source-remove="${index}">Убрать</button>` : ""}</div>`).join("")}
+        ${active ? `<label class="field">Учебник или задание PDF<input id="course-source-pdf" type="file" accept="application/pdf,.pdf"></label>
+          <label class="field">Первая нужная страница<input id="course-source-page" type="number" min="1" max="10000" value="1"></label>
+          <button class="pill" data-course-action="upload">Добавить PDF</button>
+          ${notes.length ? `<p class="muted small">Найдено в твоих заметках</p>${notes.map((n, i) =>
+            `<button class="link small" data-source-note="${i}">+ ${esc(n.path.split("/").pop())}</button>`).join("")}` : ""}` : ""}</details>
+      ${active && ready && !course.steps.length ? `<button class="btn primary" data-course-action="plan">Собрать маршрут</button>` : ""}
+      ${course.turns.length ? `<details><summary>Журнал попыток · ${course.turns.length}</summary>${course.turns.slice().reverse().map((t) =>
+        `<section class="card"><p class="muted small">Занятие ${t.step + 1} · ${stages[t.stage]}</p><p><b>${esc(t.question)}</b></p>
+        ${t.text ? `<p>${esc(t.text)}</p>` : ""}${t.photo ? sourceHtml(t.photo, "Фото моей попытки") : ""}
+        ${t.evidence ? `<p>${esc(t.evidence)}</p>` : ""}${t.hint ? `<p>${esc(t.hint)}</p>` : ""}</section>`).join("")}</details>` : ""}
+      <button class="pill" data-course-action="close">${back ? "← К занятию" : "Закрыть"}</button></div>`, (root) => {
+      hydrateAssets(root);
+      root.querySelectorAll("[data-course-note]").forEach((b) => { b.onclick = () => openNote(b.dataset.courseNote); });
+      root.querySelectorAll("[data-source-remove]").forEach((b) => { b.onclick = () => mutate("remove", course.sources[b.dataset.sourceRemove]); });
+      root.querySelectorAll("[data-source-note]").forEach((b) => { b.onclick = () => mutate("attach", notes[b.dataset.sourceNote]); });
+      const config = root.querySelector("[data-course-config]");
+      if (config) config.onsubmit = (e) => { e.preventDefault(); mutate("configure", Object.fromEntries(new FormData(config))); };
+      const photo = root.querySelector("#course-photo");
+      if (photo) photo.onchange = () => {
+        uploadPhoto = photo.files[0];
+        photo.nextElementSibling.textContent = uploadPhoto?.name || "Фото решения";
+      };
+      root.querySelectorAll("[data-course-action]").forEach((b) => {
+        if (b.dataset.courseAction === "mic") bindStudyRecorder(b, root.querySelector("#course-attempt"));
+        else b.onclick = () => action(b.dataset.courseAction, root, b);
+      });
+    });
+    if (pending) poll();
+  }
+  async function action(op, root, button) {
+    if (op === "close") return close();
+    draft = (root.querySelector("#course-attempt, #course-reflection")?.value || "").trim();
+    if (op === "reflection") return mutate(op, { text: draft, save_note: root.querySelector("#course-save-note").checked });
+    if (op === "attempt") {
+      if (!draft && !uploadPhoto && !snapshot.course.last_input?.photo) return toast("Напиши ход или добавь фото");
+      button.disabled = true;
+      try {
+        const photo = uploadPhoto ? await encodeStudyPhoto(uploadPhoto) : undefined;
+        return mutate(op, { text: draft, photo, retry_photo: !uploadPhoto });
+      } catch (error) { if (current()) draw(error.message); }
+      return;
+    }
+    if (op === "upload") {
+      const file = root.querySelector("#course-source-pdf").files[0];
+      if (!file) return toast("Выбери PDF");
+      if (file.size > 20000000) return toast("PDF должен быть до 20 МБ");
+      root.querySelectorAll("button, input, textarea").forEach((el) => { el.disabled = true; });
+      try {
+        const query = new URLSearchParams({ topic: title, revision: snapshot.revision ?? "", page: root.querySelector("#course-source-page").value });
+        snapshot = await api(`study-course/pdf?${query}`, { body: file, headers: { "X-File-Name": encodeURIComponent(file.name) } });
+        if (current()) draw();
+        load(state.tab);
+      } catch (error) { if (current()) draw(error.message); }
+      return;
+    }
+    return mutate(op);
+  }
+  start();
+  try { snapshot = await get(true); if (current()) draw(); }
+  catch (error) { if (current()) { closeSheet(); toast(error.message); } }
+}
 /* Занимался вне плана: тема + итог, без задачи и без модели. */
 function openStudyRecord(topic = "") {
   openSheet(`<div class="study-session"><h2>Записать занятие</h2>${topicInputHtml(topic)}${finishFormHtml()}
@@ -816,6 +931,7 @@ async function planReview(title, button) {
 function openTopic(title) {
   const t = (state.data?.study_topics || []).find((x) => x.title === title);
   if (!t) return;
+  if (t.course_configured && t.course_stage !== "done") return openStudyCourse(t.title);
   const today = state.data.date;
   const review = t.review === "due" ? "Пора повторить" : t.review === "planned" ? "Повтор " + relDay(t.review_due, today) + ` (${t.review_due})`
     : t.review === "mastered" ? "Закреплено — повторять не нужно" : "";
@@ -828,7 +944,7 @@ function openTopic(title) {
       ${t.review !== "mastered" && !t.review_task ? `<button class="pill${t.review === "due" ? " primary" : ""}" id="tp-plan">Повтор в план · 20 мин</button>` : ""}
       ${t.review_task ? `<span class="chip green">повтор в плане</span>` : ""}
       <button class="pill" id="tp-record">Записать итог</button>
-      <button class="pill" id="tp-help">Разобрать</button>
+      <button class="pill" id="tp-help">Практикум</button>
       <button class="pill" id="tp-note">📝 Конспект</button></div>
   </div>`, (root) => {
     const plan = root.querySelector("#tp-plan");
@@ -2662,6 +2778,7 @@ function onChange(ev) {
         const last = r.messages.length ? r.messages[r.messages.length - 1] : null;
         if (last && last.id > state.seen && last.who === "arvix") $("#chat-dot").classList.remove("hidden");
         if (state.tab === "today") renderToday();
+        if (state.tab === "study") renderStudy();
         if (state.tab === "progress") { state.history = await api("history?days=30"); renderProgress(); }
         if (state.tab === "notes" && state.note && state.note.ink && !state.noteEdit && !inkOpen()) {
           const r = await api("note?path=" + encodeURIComponent(state.note.path));  // идёт расшифровка — статус и текст обновятся сами
