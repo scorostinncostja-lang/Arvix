@@ -1411,6 +1411,11 @@ class Bot:
         allowed = action_intent.allowed_actions(text, ACTION_TYPES)
         if lesson:
             allowed = set(allowed) - {"note", "write_note", "task_guide"}
+            # «Решил два примера» is a practice attempt, not a report for an unrelated task.
+            request = action_intent.normalized(text).strip()
+            for kind in ("complete_task", "fail_task"):
+                if not action_intent.COMMAND[kind].match(request):
+                    allowed.discard(kind)
         blocked = sorted(set(ACTION_TYPES) - allowed)
         if blocked:
             extra += ("\n<action_permissions>На эту реплику код отклонит: " + ", ".join(blocked)
@@ -1823,6 +1828,7 @@ class Bot:
         if not rest:
             self.send("Напиши /learn и тему, например /learn Уравнения для ОГЭ.")
             return
+        self.await_clear()
         self.core.store.kv_set("lesson_topic", rest[:160])
         self.converse("Начнём занятие по теме: " + rest[:160])
 

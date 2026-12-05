@@ -64,7 +64,11 @@ class CoachTests(ArvixCase):
     def test_natural_lesson_resumes_with_own_attempt_after_restart(self):
         api, brain = FakeAPI(), FakeBrain()
         brain.answers.append({"reply": "Какой переход труднее?", "actions": []})
-        Bot(self.core, api, brain, OWNER).on_text("Научи меня играть на гитаре")
+        task = self.core.add_task("Задача по математике")
+        bot = Bot(self.core, api, brain, OWNER)
+        bot.await_set("report", task=task.id)
+        bot.on_text("Научи меня играть на гитаре")
+        self.assertIsNone(bot.await_get())
         self.assertIn("Какой переход труднее", api.last)
         self.core.close()
         self.core = self.make_core()
@@ -73,6 +77,10 @@ class CoachTests(ArvixCase):
         bot.on_text("Я сыграл Am, но не успеваю поставить C.")
         self.assertIn("играть на гитаре", brain.calls[-1]["raw_prompt"])
         self.assertIn("четыре счёта", api.last)
+        brain.answers.append({"reply": "Готово.", "actions": [
+            {"type": "complete_task", "id": task.id, "report": "Решил два примера."}]})
+        bot.on_text("Решил два примера.")
+        self.assertTrue(self.core.state.tasks[task.id].is_open)
         bot.on_text("Закончи занятие")
         self.assertIsNone(self.core.store.kv_get("lesson_topic"))
 
