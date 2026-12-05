@@ -1,4 +1,5 @@
 """Run against the authenticated application with a temporary vault and simulated mentor."""
+import json
 import os
 import tempfile
 import threading
@@ -18,13 +19,14 @@ from tests.test_study_course import STEP, TITLE, feedback
 from tests.test_telegram import FakeAPI, FakeBrain, OWNER
 
 
-def run_browser(url, pdf):
+def run_browser(url, token, pdf):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome")
         page = browser.new_page(viewport={"width": 390, "height": 844}, service_workers="block")
         page.route("https://telegram.org/**", lambda route: route.abort())
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
+        page.add_init_script(f\'localStorage.setItem("arvix_token", {json.dumps(token)})\')
         page.goto(url)
         page.get_by_role("button", name="Практикум").click()
         page.locator("#st-topic-input").fill(TITLE)
@@ -88,7 +90,7 @@ def main():
 
         def run(url):
             try:
-                run_browser(url, pdf)
+                run_browser(url, app.token, pdf)
             except Exception as exc:
                 errors.put(exc)
 
@@ -96,7 +98,7 @@ def main():
             with Server(("127.0.0.1", 0), make_handler(app)) as server:
                 service = threading.Thread(target=server.serve_forever)
                 service.start()
-                browser = threading.Thread(target=run, args=(f"http://127.0.0.1:{server.server_port}/?tab=study#t={app.token}",))
+                browser = threading.Thread(target=run, args=(f"http://127.0.0.1:{server.server_port}/?tab=study",))
                 browser.start()
                 try:
                     while browser.is_alive():
