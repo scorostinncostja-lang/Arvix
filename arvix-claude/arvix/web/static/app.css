@@ -852,3 +852,13 @@ a { color: var(--accent); }
 @media (min-width: 900px) { .ink-tools { order: 0; } }
 .ink-on .toast { z-index: 70; bottom: calc(24px + env(safe-area-inset-bottom)); }
 .note-bar #n-ink + .pill { margin-left: 0; }
+
+/* Практикум: упражнение и попытка остаются в одном окне. */
+.study-course form, .study-course details[open] { display: grid; gap: .75rem; }
+.study-course summary { cursor: pointer; font-weight: 650; }
+.study-course details { padding-block: .45rem; }
+.study-course details > .pills { margin-top: .5rem; }
+.study-course .study-do { white-space: pre-wrap; overflow-wrap: anywhere; }
+.study-course [data-course-status]:empty { display: none; }
+.study-course input[type="file"] { max-width: 100%; }
+.study-course .study-step p { margin-block: .35rem; }
