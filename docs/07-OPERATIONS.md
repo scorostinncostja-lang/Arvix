@@ -154,7 +154,7 @@ bash arvix-claude/deploy/install.sh                  # ноутбук: плаг�
 Восстановление журнала на месте: остановить бота, положить копию на место `arvix.db` (и удалить `arvix.db-wal`,
 `arvix.db-shm`), `arvix rebuild` (проверит инварианты), запустить.
 
-#Для печатных заданий новый сервер получает Cairo и шрифт при настройке. На уже настроенном Ubuntu/Debian установи `sudo apt-get install libcairo2 fonts-dejavu-core` перед обновлением.
+#Для печатных заданий новый сервер получает Cairo и шрифт при настройке. На уже настроенном Ubuntu/Debian установи `sudo apt-get install libcairo2 fonts-dejavu-core poppler-utils` перед обновлением. `pdftotext` читает текстовый слой загруженных учебных PDF.
 
 ## 5.1. Сервер пропал — переезд на новый
 

@@ -48,7 +48,7 @@ def run_browser(url, token, pdf):
         expect(page.get_by_role("link", name="Открыть PDF")).to_have_attribute("target", "_blank")
         page.get_by_label("Твоя попытка").fill("2 / 8")
         page.get_by_role("button", name="Отправить попытку").click()
-        expect(page.get_by_text("Посмотри, какая величина в числителе.")).to_be_visible(timeout=15_000)
+        expect(page.locator("#sheet").get_by_text("Подсказка: Посмотри, какая величина в числителе.", exact=True)).to_be_visible(timeout=15_000)
         page.get_by_label("Твоя попытка").fill("8 / 2 = 4 км/ч")
         page.get_by_role("button", name="Отправить попытку").click()
         expect(page.get_by_text("Какова скорость: 15 км за 3 часа?")).to_be_visible(timeout=15_000)
