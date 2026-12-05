@@ -1521,7 +1521,8 @@ function plainText(text) {
 /* Как в Telegram: пустое поле — микрофон, есть текст — «отправить», идёт запись — стоп. */
 function composerMode() {
   const b = $("#send"), ta = $("#msg"); if (!b || !ta) return;
-  const recording = recorder && recorder.state === "recording";
+  b.disabled = chatUI.sending;
+  const recording = recorder?.state === "recording";
   const mode = recording ? "rec" : ta.value.trim() ? "send" : "mic";
   if (b.dataset.mode === mode) return;
   b.dataset.mode = mode;
@@ -1544,6 +1545,7 @@ async function sendMessage() {
   if (!text || chatUI.sending) return;
   const reply = chatUI.reply, clear = draftSubmitted(ta);
   chatUI.sending = true;
+  composerMode();
   haptic();
   try {
     await api("message", { json: { text, ...(reply ? { reply_to: reply.id } : {}) } });
@@ -1552,7 +1554,7 @@ async function sendMessage() {
     resizeComposer();
     if (state.tab === "chat") await load("chat");
   } catch (err) { toast(err.message); }
-  finally { chatUI.sending = false; }
+  finally { chatUI.sending = false; composerMode(); }
 }
 
 /* Ответ на сообщение уходит и с голосовым, и с файлом: заголовок X-Reply-To (D52). */
@@ -1571,6 +1573,7 @@ async function sendFiles(files) {
   let caption = ta.value.trim(), reply = originalReply;
   let accepted = false;
   chatUI.sending = true;
+  composerMode();
   try {
     for (const file of files) {
       if (file.size > MAX_FILE) { toast(`«${file.name}» больше 20 МБ — сожми или раздели`); continue; }
@@ -1587,7 +1590,7 @@ async function sendFiles(files) {
       } catch (err) { toast(err.message); }
     }
     if (accepted && state.tab === "chat") await load("chat");
-  } finally { chatUI.sending = false; }
+  } finally { chatUI.sending = false; composerMode(); }
 }
 
 let recorder, chunks = [], recStart = 0;
