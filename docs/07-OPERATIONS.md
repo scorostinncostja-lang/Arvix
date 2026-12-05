@@ -113,7 +113,7 @@ systemctl --user enable --now arvix-vault-sync.timer arvix-backup.timer
 
 **Обновление:**
 ```bash
-bash arvix-claude/deploy/sync-server.sh arvix@HOST   # сервер: код → install.sh → перезапуск бота
+bash arvix-claude/deploy/sync-server.sh arvix@HOST   # сервер: код → install.sh → проверка службы и doctor
 bash arvix-claude/deploy/install.sh                  # ноутбук: плагин и CLI
 ```
 
@@ -154,7 +154,9 @@ bash arvix-claude/deploy/install.sh                  # ноутбук: плаг�
 Восстановление журнала на месте: остановить бота, положить копию на место `arvix.db` (и удалить `arvix.db-wal`,
 `arvix.db-shm`), `arvix rebuild` (проверит инварианты), запустить.
 
-### 5.1. Сервер пропал — переезд на новый
+#Для печатных заданий новый сервер получает Cairo и шрифт при настройке. На уже настроенном Ubuntu/Debian установи `sudo apt-get install libcairo2 fonts-dejavu-core` перед обновлением.
+
+## 5.1. Сервер пропал — переезд на новый
 
 Всё делает `deploy/restore-server.sh` на ноутбуке. Нужен новый VPS (Ubuntu/Debian, 1 ядро, 1–4 ГБ; регион, где Claude
 доступен без VPN, а IP не заблокирован в РФ) и вход root по паролю от хостера.

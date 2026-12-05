@@ -4,6 +4,7 @@ import threading
 from urllib.request import urlopen
 from unittest.mock import patch
 
+from arvix.context import build_context
 from arvix.core import ArvixError
 from arvix.pace import estimate
 from arvix.telegram.bot import Bot
@@ -59,6 +60,28 @@ class CoachTests(ArvixCase):
         self.assertEqual(self.core.state.study_focus["уравнения"]["score"]["correct"], 2)
         bot.on_command("/learn стоп")
         self.assertIsNone(self.core.store.kv_get("lesson_topic"))
+
+    def test_natural_lesson_resumes_with_own_attempt_after_restart(self):
+        api, brain = FakeAPI(), FakeBrain()
+        brain.answers.append({"reply": "Какой переход труднее?", "actions": []})
+        Bot(self.core, api, brain, OWNER).on_text("Научи меня играть на гитаре")
+        self.assertIn("Какой переход труднее", api.last)
+        self.core.close()
+        self.core = self.make_core()
+        brain.answers.append({"reply": "Попробуй сменить аккорд на четыре счёта.", "actions": []})
+        bot = Bot(self.core, api, brain, OWNER)
+        bot.on_text("Я сыграл Am, но не успеваю поставить C.")
+        self.assertIn("играть на гитаре", brain.calls[-1]["raw_prompt"])
+        self.assertIn("четыре счёта", api.last)
+        bot.on_text("Закончи занятие")
+        self.assertIsNone(self.core.store.kv_get("lesson_topic"))
+
+    def test_other_goals_inform_tradeoffs_in_normal_mode(self):
+        self.core.set_goal("Экзамен", why="Аттестат", deadline="2027-05-20")
+        self.core.set_goal("Гитара", why="Выступление", deadline="2027-06-01", metric="Одна песня")
+        context = build_context(self.core, gentle=False)
+        self.assertIn("Гитара · до 2027-06-01 · Одна песня", context)
+        self.assertNotIn("ДРУГИЕ АКТИВНЫЕ ЦЕЛИ", build_context(self.core, gentle=True))
 
     def test_web_starts_and_serves_app(self):
         app = WebApp(self.core.cfg, Hub(), core=self.core)

@@ -48,7 +48,9 @@ from arvix.telegram import templates as tpl
 from arvix.telegram.api import TelegramAPI, TelegramError
 
 LESSON_RULES = """Режим обучения. Используй историю текущей темы. Уточни неизвестные цель, срок,
-текущий уровень и пример задания. Предложи краткий маршрут и веди по одному упражнению.
+текущий уровень, доступные дни, пример задания. За раз задай максимум два неизвестных вопроса, используй ответ ученика.
+Свяжи маршрут с наблюдаемым результатом. Для экзамена начни с «Задание 1» по конкретной теме и попроси показать ход.
+Покажи краткое правило или маленький аналог по шагам и задай одно упражнение на его применение.
 После вопроса остановись и дождись попытки. Затем укажи точное место ошибки, дай одну подсказку
 и попроси повторить. Для проверки переноса предложи новый пример без подсказки.
 Атомарную заметку ученик пишет своими словами. Для языка проверь собственную фразу в новой ситуации.
@@ -56,7 +58,7 @@ LESSON_RULES = """Режим обучения. Используй историю
 Сверяй срок с остальными целями, недельным бюджетом и фактическими отчётами из контекста.
 Укажи, какой блок переносится, если времени мало. Длительность впервые оцени диапазоном,
 пересмотри после замера. Покажи факт из отчёта, возможную причину и один проверяемый шаг.
-Не приписывай человеку лень, не выдумывай биографии и результаты. Для печати предложи /worksheet."""
+Не приписывай человеку лень, не выдумывай биографии и результаты. Для печати предложи сказать «Пришли PDF»."""
 
 log = logging.getLogger("arvix.telegram")
 AWAIT = "tg_await"
@@ -518,12 +520,6 @@ class Bot:
                 return  # повтор, отправленный, пока бот был без сети
             self.converse(text, voice=voice)
             return
-        if (waiting and waiting.get("kind") in {"report", "partial", "fail_reason", "focus_note"}
-                and action_intent.asks_for_conversation(text)):
-            self.converse(text, voice=voice)
-            return
-        if waiting and self.on_await(waiting, text):
-            return
         if self.core.store.kv_get("lesson_topic") and re.match(r"итог занятия\b", text, re.I):
             self.cmd_result(re.sub(r"^итог занятия[:\s]*", "", text, flags=re.I))
             return
@@ -536,8 +532,14 @@ class Bot:
         if text.casefold() in {"закончи занятие", "выйди из режима обучения"}:
             self.cmd_learn("стоп")
             return
-        if entry := re.fullmatch(r"(?:научи меня|хочу научиться|начнём занятие по теме)\s+(.+)", text, re.I | re.S):
+        if entry := re.fullmatch(r"(?:научи меня|хочу научиться|хочу подготовиться к|начнём занятие по теме)\s+(.+)", text, re.I | re.S):
             self.cmd_learn(entry[1])
+            return
+        if (waiting and waiting.get("kind") in {"report", "partial", "fail_reason", "focus_note"}
+                and action_intent.asks_for_conversation(text)):
+            self.converse(text, voice=voice)
+            return
+        if waiting and self.on_await(waiting, text):
             return
         self.converse(text, voice=voice)
 
