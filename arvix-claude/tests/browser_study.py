@@ -26,7 +26,7 @@ def run_browser(url, token, pdf):
         page.route("https://telegram.org/**", lambda route: route.abort())
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.add_init_script(f\'localStorage.setItem("arvix_token", {json.dumps(token)})\')
+        page.add_init_script('localStorage.setItem("arvix_token", ' + json.dumps(token) + ')')
         page.goto(url)
         page.get_by_role("button", name="Практикум").click()
         page.locator("#st-topic-input").fill(TITLE)
