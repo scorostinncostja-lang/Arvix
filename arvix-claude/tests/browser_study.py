@@ -42,7 +42,7 @@ def check_drafts(page, note):
     expect(page.locator("#toast")).to_have_text("Связь прервана")
     expect(field).to_have_value(draft)
     pending = []
-    page.route("**/api/message", pending.append, times=1)
+    page.route("**/api/message", lambda route: pending.append(route), times=1)
     with page.expect_request("**/api/message"):
         send.click()
     field.fill("Следующий вопрос, пока первый отправляется")
