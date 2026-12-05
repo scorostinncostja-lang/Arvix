@@ -62,6 +62,48 @@ async function api(path, opts = {}) {
   return data;
 }
 
+// Drafts belong to an individual field and workflow on this device.
+const draftFallback = new Map();
+
+function formDraftGet(key) {
+  if (draftFallback.has(key)) return draftFallback.get(key);
+  try { return localStorage.getItem(key); } catch (_) { return null; }
+}
+
+function formDraftSet(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    draftFallback.delete(key);
+  } catch (_) { draftFallback.set(key, value); }
+}
+
+function bindDrafts(root, scope, ...selectors) {
+  const fields = selectors.map((selector) => root.querySelector(selector)).filter(Boolean);
+  for (const field of fields) {
+    const key = "arvix_form:" + JSON.stringify([...scope, field.id || field.name]);
+    field.dataset.draftKey = key;
+    const saved = formDraftGet(key);
+    if (saved !== null) field.value = saved;
+    field.addEventListener("input", () => formDraftSet(key, field.value));
+  }
+  return fields;
+}
+
+function draftSubmitted(...fields) {
+  const drafts = fields.filter((field) => field?.dataset.draftKey).map((field) =>
+    [field.dataset.draftKey, field.value, formDraftGet(field.dataset.draftKey)]);
+  return () => {
+    for (const [key, submitted, saved] of drafts) {
+      // A late acknowledgement must not erase text typed while the request was in flight.
+      if (formDraftGet(key) !== saved) continue;
+      formDraftSet(key, null);
+      const field = [...document.querySelectorAll("[data-draft-key]")].find((item) => item.dataset.draftKey === key);
+      if (field && field.value === submitted) field.value = "";
+    }
+  };
+}
+
 // --- утилиты -----------------------------------------------------------------------------------
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const hm = (min) => { min = Math.round(min || 0); const h = Math.floor(min / 60), m = min % 60; return h ? `${h}ч${m ? " " + m + "м" : ""}` : `${m}м`; };
@@ -311,13 +353,14 @@ function focusCard(d) {
 function openFocusNoteSheet(session) {
   openSheet(`<h2>Что успел?</h2><p class="muted small">${esc(session.title)} · ${hm(session.minutes)}</p>
     <div class="field"><textarea id="fn-text" rows="3" placeholder="Например: §12 — 5 задач, одна с ошибкой в единицах"></textarea></div>
-    <button class="btn primary" id="fn-save">Записать</button><button class="btn" id="fn-skip">Пропустить</button>`, () => {
+    <button class="btn primary" id="fn-save">Записать</button><button class="btn" id="fn-skip">Пропустить</button>`, (root) => {
+    const [field] = bindDrafts(root, ["focus-note", session.event_id], "#fn-text");
     setTimeout(() => $("#fn-text").focus(), 50);
     $("#fn-skip").onclick = () => { closeSheet(); load("today"); };
     $("#fn-save").onclick = async () => {
-      const note = $("#fn-text").value.trim();
+      const note = field.value.trim(), clear = draftSubmitted(field);
       if (!note) { toast("Пара слов — или «Пропустить»"); return; }
-      try { await api("focus/note", { json: { event: session.event_id, note } }); notify("success"); closeSheet(); toast("Вписал в сессию"); load("today"); }
+      try { await api("focus/note", { json: { event: session.event_id, note } }); clear(); notify("success"); closeSheet(); toast("Вписал в сессию"); load("today"); }
       catch (err) { toast(err.message); }
     };
   });
@@ -398,8 +441,11 @@ function bindFocusSetup() {
     renderToday();
     if (f.target === "topic" && g.dataset.focus === "target") setTimeout(() => $("#focus-topic") && $("#focus-topic").focus(), 30);
   }));
-  const topicEl = $("#focus-topic");
-  if (topicEl) topicEl.addEventListener("input", () => { f.topic = topicEl.value; });
+  const [topicEl] = bindDrafts(view, ["focus"], "#focus-topic");
+  if (topicEl) {
+    f.topic = topicEl.value;
+    topicEl.addEventListener("input", () => { f.topic = topicEl.value; });
+  }
 }
 
 /* Сон (D48): код угадал ночь по «ложусь» и первому сообщению — одно касание; иначе отбой и подъём руками.
@@ -454,7 +500,9 @@ function bindToday() {
       else if (act === "study") { openStudy(id); return; }
       else if (act === "focus-go") {
         const f = state.focusForm, topic = f.target === "topic" ? ($("#focus-topic") ? $("#focus-topic").value.trim() : f.topic) : "";
+        const clear = draftSubmitted($("#focus-topic"));
         await api("focus", { json: { minutes: +f.minutes, task: f.target === "topic" ? null : f.target, topic: topic || null } });
+        clear();
         f.topic = "";
         await load("today");
         toast("Фокус пошёл. Таймер есть и в Telegram.");
@@ -474,6 +522,7 @@ function bindToday() {
 
 /* Обучение: задачи, маршруты практики и повторения. */
 const LADDER_RU = "ошибки → завтра; чисто → 1 · 3 · 7 · 14 · 30 дней";
+const STUDY_RESULT_FIELDS = ["#st-correct", "#st-total", "#st-mistakes"];
 
 function relDay(iso, today) {
   const d = Math.round((new Date(iso) - new Date(today)) / 864e5);
@@ -571,7 +620,10 @@ function bindStudyRecorder(button, input) {
           const blob = new Blob(audio, { type: recording.mimeType || "audio/webm" });
           if (!blob.size) throw new Error("Пустая запись");
           const r = await api("study-transcribe", { body: blob, headers: { "Content-Type": blob.type } });
-          if (active()) input.value = [input.value.trim(), r.text].filter(Boolean).join(" ").slice(0, 3000);
+          if (active()) {
+            input.value = [input.value.trim(), r.text].filter(Boolean).join(" ").slice(0, 3000);
+            input.dispatchEvent(new Event("input"));
+          }
         } catch (err) { if (active()) toast(err.message); }
         finally { button.disabled = false; button.textContent = "Надиктовать"; }
       };
@@ -678,6 +730,7 @@ function openStudy(id, topicOverride = "") {
         ${t.guide?.save ? `<p class="muted small">Записать: ${esc(t.guide.save)}</p>` : ""}</details>` : ""}
       <div class="pills"><button class="pill" data-st="note">📝 Конспект</button><button class="pill" id="st-close">Закрыть</button></div>
     </div>`, (root) => {
+      bindDrafts(root, ["study-result", id], ...STUDY_RESULT_FIELDS);
       root.querySelector("#st-close").onclick = closeSheet;
       root.querySelector("#st-topic").onclick = () => chooseTopic(topic?.title || "", (chosen) => { topicOverride = chosen; reload(); });
       root.querySelectorAll("[data-st]").forEach((b) => { b.onclick = () => act(b.dataset.st, b); });
@@ -712,8 +765,11 @@ function openStudy(id, topicOverride = "") {
         return openNoteFromToday(r.note_path);
       }
       if (op === "record") {
-        const body = { action: "record", topic: topic.title, revision: topic.revision, close: true, ...readFinish($("#sheet")) };
+        const sheet = $("#sheet");
+        const body = { action: "record", topic: topic.title, revision: topic.revision, close: true, ...readFinish(sheet) };
+        const clear = draftSubmitted(...STUDY_RESULT_FIELDS.map((selector) => sheet.querySelector(selector)));
         const r = await studyApi(body, id);
+        clear();
         if (focus()) await api("focus/stop", { json: {} }).catch(() => null);
         localStorage.removeItem(key);
         notify("success"); recordToast(r); closeSheet(); load(state.tab);
@@ -749,7 +805,7 @@ function openStudyHelp({ topic = "", back = null }) {
 async function openStudyCourse(title, back = null) {
   const id = String(++courseScreenId);
   const path = `study-course?topic=${encodeURIComponent(title)}`;
-  let snapshot, notes = [], uploadPhoto, draft = "", pollTimer;
+  let snapshot, notes = [], uploadPhoto, pollTimer;
   const current = () => {
     const screen = $("#sheet .study-course");
     return screen?.dataset.courseScreen === id && !$("#sheet").classList.contains("hidden") ? screen : null;
@@ -775,15 +831,16 @@ async function openStudyCourse(title, back = null) {
       } catch (error) { if (current()) draw(error.message); }
     }, 1400);
   };
-  const mutate = async (action, data = {}) => {
+  const mutate = async (action, data = {}, clear = () => {}) => {
     if (!current()) return;
     const status = current().querySelector("[data-course-status]");
     status.textContent = "Сохраняю…";
     current().querySelectorAll("button, input, textarea").forEach((el) => { el.disabled = true; });
     try {
       snapshot = await api("study-course", { json: { action, topic: title, revision: snapshot.revision, ...data } });
+      clear();
       if (!current()) return;
-      if (action === "attempt" || action === "reflection") { draft = ""; uploadPhoto = undefined; }
+      if (action === "attempt") uploadPhoto = undefined;
       draw();
       load(state.tab);
     } catch (error) { if (current()) draw(error.message); }
@@ -821,14 +878,14 @@ async function openStudyCourse(title, back = null) {
         ${recent.hint && !recent.passed ? `<p><b>Подсказка:</b> ${esc(recent.hint)}</p>` : ""}
         ${recent.source ? sourceHtml(recent.source, `${recent.source.split("/").pop()} ${recent.locator}`) : ""}</section>` : ""}
       ${attempt && active ? `<div class="field"><label for="course-attempt">Твоя попытка</label>
-        <textarea id="course-attempt" rows="4" maxlength="3000" placeholder="Покажи ход или напиши, где застрял">${esc(draft || course.last_input?.text || "")}</textarea></div>
+        <textarea id="course-attempt" rows="4" maxlength="3000" placeholder="Покажи ход или напиши, где застрял">${esc(course.last_input?.text || "")}</textarea></div>
         <div class="pills"><label class="pill study-file"><input id="course-photo" type="file" accept="image/*" hidden>
           <span>${esc(uploadPhoto?.name || (course.last_input?.photo ? "Фото сохранено · заменить" : "Фото решения"))}</span></label>
           ${navigator.mediaDevices?.getUserMedia && window.MediaRecorder ? `<button class="pill" data-course-action="mic">Надиктовать</button>` : ""}
           ${course.sheet ? sourceHtml(course.sheet, "Открыть PDF") : `<button class="pill" data-course-action="worksheet">Лист PDF</button>`}</div>
         <button class="btn primary" data-course-action="attempt">Отправить попытку</button>` : ""}
       ${course.stage === "reflection" && active ? `<label class="field">Какое правило сработало и как проверить себя?
-        <textarea id="course-reflection" rows="3" maxlength="2000" placeholder="Объясни своими словами">${esc(draft)}</textarea></label>
+        <textarea id="course-reflection" rows="3" maxlength="2000" placeholder="Объясни своими словами"></textarea></label>
         <label><input id="course-save-note" type="checkbox"> Записать мой вывод в Obsidian</label>
         <button class="btn primary" data-course-action="reflection">Сохранить вывод и завершить шаг</button>` : ""}
       ${course.stage === "done" ? `<section class="card"><h3>Маршрут пройден</h3><p>Попытки и выводы сохранены. Повторение появится в списке тем.</p>
@@ -856,7 +913,14 @@ async function openStudyCourse(title, back = null) {
       root.querySelectorAll("[data-source-remove]").forEach((b) => { b.onclick = () => mutate("remove", course.sources[b.dataset.sourceRemove]); });
       root.querySelectorAll("[data-source-note]").forEach((b) => { b.onclick = () => mutate("attach", notes[b.dataset.sourceNote]); });
       const config = root.querySelector("[data-course-config]");
-      if (config) config.onsubmit = (e) => { e.preventDefault(); mutate("configure", Object.fromEntries(new FormData(config))); };
+      if (config) {
+        const fields = bindDrafts(config, ["course-setup", title], "[name=goal]", "[name=level]", "[name=deadline]", "[name=minutes]");
+        config.onsubmit = (e) => {
+          e.preventDefault();
+          mutate("configure", Object.fromEntries(new FormData(config)), draftSubmitted(...fields));
+        };
+      }
+      bindDrafts(root, ["course", title, course.index, course.stage], "#course-attempt", "#course-reflection");
       const photo = root.querySelector("#course-photo");
       if (photo) photo.onchange = () => {
         uploadPhoto = photo.files[0];
@@ -871,14 +935,16 @@ async function openStudyCourse(title, back = null) {
   }
   async function action(op, root, button) {
     if (op === "close") return close();
-    draft = (root.querySelector("#course-attempt, #course-reflection")?.value || "").trim();
-    if (op === "reflection") return mutate(op, { text: draft, save_note: root.querySelector("#course-save-note").checked });
+    const input = root.querySelector("#course-attempt, #course-reflection");
+    const text = input?.value.trim() || "";
+    const clear = draftSubmitted(input);
+    if (op === "reflection") return mutate(op, { text, save_note: root.querySelector("#course-save-note").checked }, clear);
     if (op === "attempt") {
-      if (!draft && !uploadPhoto && !snapshot.course.last_input?.photo) return toast("Напиши ход или добавь фото");
+      if (!text && !uploadPhoto && !snapshot.course.last_input?.photo) return toast("Напиши ход или добавь фото");
       button.disabled = true;
       try {
         const photo = uploadPhoto ? await encodeStudyPhoto(uploadPhoto) : undefined;
-        return mutate(op, { text: draft, photo, retry_photo: !uploadPhoto });
+        return mutate(op, { text, photo, retry_photo: !uploadPhoto }, clear);
       } catch (error) { if (current()) draw(error.message); }
       return;
     }
@@ -905,14 +971,16 @@ async function openStudyCourse(title, back = null) {
 function openStudyRecord(topic = "") {
   openSheet(`<div class="study-session"><h2>Записать занятие</h2>${topicInputHtml(topic)}${finishFormHtml()}
     <button class="btn primary" id="sr-save">Записать итог</button></div>`, (root) => {
+    const fields = bindDrafts(root, ["study-record", topic], "#st-topic-input", ...STUDY_RESULT_FIELDS);
     root.querySelector("#sr-save").onclick = async (e) => {
       const name = root.querySelector("#st-topic-input").value.trim();
       if (!name) { toast("Укажи тему"); return; }
       e.target.disabled = true;
+      const clear = draftSubmitted(...fields);
       try {
         const opened = await studyApi({ action: "open", topic: name });
         const r = await studyApi({ action: "record", topic: opened.title, revision: opened.revision, ...readFinish(root) });
-        notify("success"); recordToast(r); closeSheet(); load(state.tab);
+        clear(); notify("success"); recordToast(r); closeSheet(); load(state.tab);
       } catch (err) { e.target.disabled = false; toast(err.message); }
     };
   });
@@ -1022,16 +1090,17 @@ function openAddSheet() {
     <p class="muted small">Без времени — оставь поле пустым, Arvix не станет напоминать. Можно и словами в чате: «добавь физику на завтра в 18:00».</p>`,
   (root) => {
     bindSeg(root, form);
+    const fields = bindDrafts(root, ["new-task"], "#f-title", "#f-start");
     setTimeout(() => $("#f-title").focus(), 50);
     $("#f-save").onclick = async () => {
-      const title = $("#f-title").value.trim();
+      const title = $("#f-title").value.trim(), clear = draftSubmitted(...fields);
       if (!title) { toast("Напиши, что сделать"); return; }
       const today = new Date(); if (form.day === "tomorrow") today.setDate(today.getDate() + 1);
       const iso = today.toLocaleDateString("sv-SE");
       try {
         const r = await api("tasks", { json: { title, start: $("#f-start").value || null, duration_min: +form.duration_min, sphere: form.sphere,
           importance: +form.importance, deep_work: form.deep_work === "1", date: iso } });
-        notify("success"); closeSheet();
+        clear(); notify("success"); closeSheet();
         toast("+ " + r.task.title + (r.warnings && r.warnings.length ? "\n⚠️ " + r.warnings.join("\n⚠️ ") : ""));
         load("today");
       } catch (err) { toast(err.message); }
@@ -1083,10 +1152,12 @@ function openPartSheet(t) {
     <div class="field"><textarea id="p-report" rows="3" placeholder="Что именно сделано"></textarea></div>
     <button class="btn primary" id="p-save">Записать</button>`, (root) => {
     bindSeg(root, form);
+    const [field] = bindDrafts(root, ["partial-report", t.id], "#p-report");
     $("#p-save").onclick = async () => {
+      const clear = draftSubmitted(field);
       try {
-        const r = await api(`tasks/${t.id}/done`, { json: { pct: +form.pct, report: $("#p-report").value.trim() || null } });
-        notify("success"); closeSheet(); toast(`✓ ${form.pct}% — записал`); load("today");
+        const r = await api(`tasks/${t.id}/done`, { json: { pct: +form.pct, report: field.value.trim() || null } });
+        clear(); notify("success"); closeSheet(); toast(`✓ ${form.pct}% — записал`); load("today");
       } catch (err) { toast(err.message); }
     };
   });
@@ -1100,7 +1171,8 @@ function openReportSheet(t, after = null) {
     <div class="field"><textarea id="r-report" rows="4" placeholder="Что сделано: цифры, темы, результат"></textarea></div>
     <div class="field"><div class="r-photos" id="r-photos"></div>
       <label class="btn r-add">${icon("clip")} Фото<input id="r-file" type="file" accept="image/*" multiple hidden></label></div>
-    <button class="btn primary" id="r-save">Сделано</button>`, () => {
+    <button class="btn primary" id="r-save">Сделано</button>`, (root) => {
+    const [field] = bindDrafts(root, ["task-report", t.id], "#r-report");
     setTimeout(() => $("#r-report").focus(), 50);
     const draw = () => {
       $("#r-photos").innerHTML = photos.map((p, i) => `<div class="r-photo"><img src="${p.url}" alt=""><button type="button" data-i="${i}" aria-label="Убрать фото">${icon("x")}</button></div>`).join("");
@@ -1118,11 +1190,11 @@ function openReportSheet(t, after = null) {
       }
     };
     $("#r-save").onclick = async () => {
-      const report = $("#r-report").value.trim();
+      const report = field.value.trim(), clear = draftSubmitted(field);
       if (!report && !photos.length) { toast("Пара слов или фото"); return; }
       try {
         await api(`tasks/${t.id}/done`, { json: { report: report || null, photos: photos.map((p) => p.path) } });
-        notify("success"); closeSheet(); toast(photos.length ? `✓ Записал, фото: ${photos.length}` : "✓ Записал");
+        clear(); notify("success"); closeSheet(); toast(photos.length ? `✓ Записал, фото: ${photos.length}` : "✓ Записал");
         if (after) after(); else load("today");
       } catch (err) { toast(err.message); }
     };
@@ -1133,7 +1205,7 @@ function openReportSheet(t, after = null) {
 /* Как в Telegram (D52): ответ на сообщение — свайп влево по пузырю, двойной клик или меню (долгое нажатие,
  * правый клик); цитата в пузыре ведёт к оригиналу; лента не прыгает вниз, пока читаешь старое — для этого ↓.
  * Arvix тоже отвечает цитатой, когда без неё непонятно, на что ответ, — это решает сервер. */
-const chatUI = { reply: null, stick: true, unread: 0, lastId: 0 };
+const chatUI = { reply: null, stick: true, unread: 0, lastId: 0, sending: false };
 const WHO = { me: "Ты", arvix: "Arvix" };
 const nearBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 160;
 const hhmm = (d) => d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
@@ -1190,10 +1262,11 @@ function renderChat(opts = {}) {
       <button class="round send" id="send" aria-label="Голосовое сообщение" data-mode="mic">${icon("mic")}</button>
       <button class="to-bottom hidden" id="to-bottom" aria-label="Вниз, к новым">${icon("chevronDown")}<b id="to-bottom-n"></b></button>`;
     document.body.appendChild(c);
-    const ta = $("#msg");
-    ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = Math.min(140, ta.scrollHeight) + "px"; composerMode(); });
+    const [ta] = bindDrafts(c, ["chat"], "#msg");
+    ta.addEventListener("input", resizeComposer);
+    resizeComposer();
     ta.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey && !("ontouchstart" in window)) { e.preventDefault(); sendMessage(); }
+      if (e.key === "Enter" && !e.isComposing && !e.shiftKey && !("ontouchstart" in window)) { e.preventDefault(); sendMessage(); }
       else if (e.key === "Escape" && chatUI.reply) { e.preventDefault(); e.stopPropagation(); setReply(null); }
       else if (e.key === "ArrowUp" && (e.ctrlKey || e.metaKey) && !ta.value) {  // Ctrl+↑ — ответить на последнее Arvix
         const last = [...state.messages].reverse().find((m) => m.who === "arvix" && m.id);
@@ -1207,8 +1280,11 @@ function renderChat(opts = {}) {
   }
   drawReplyBar();
   if (state.chatDraft) {  // «Спросить Arvix» из заметки: начало вопроса уже в поле
-    const ta = $("#msg"); ta.value = state.chatDraft; state.chatDraft = "";
-    ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); composerMode();
+    const ta = $("#msg");
+    ta.value = ta.value ? ta.value + "\n\n" + state.chatDraft : state.chatDraft;
+    state.chatDraft = "";
+    ta.dispatchEvent(new Event("input"));
+    ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
   }
   view.querySelectorAll("[data-btn]").forEach((b) => b.addEventListener("click", async () => {
     haptic(); b.disabled = true;
@@ -1445,7 +1521,8 @@ function plainText(text) {
 /* Как в Telegram: пустое поле — микрофон, есть текст — «отправить», идёт запись — стоп. */
 function composerMode() {
   const b = $("#send"), ta = $("#msg"); if (!b || !ta) return;
-  const recording = recorder && recorder.state === "recording";
+  b.disabled = chatUI.sending;
+  const recording = recorder?.state === "recording";
   const mode = recording ? "rec" : ta.value.trim() ? "send" : "mic";
   if (b.dataset.mode === mode) return;
   b.dataset.mode = mode;
@@ -1454,15 +1531,30 @@ function composerMode() {
   b.setAttribute("aria-label", { rec: "Остановить запись", send: "Отправить", mic: "Голосовое сообщение" }[mode]);
 }
 
+function resizeComposer() {
+  const input = $("#msg");
+  if (!input) return;
+  input.style.height = "auto";
+  input.style.height = Math.min(140, input.scrollHeight) + "px";
+  composerMode();
+}
+
 async function sendMessage() {
   const ta = $("#msg");
-  const text = ta.value.trim();
-  if (!text) return;
-  const reply = chatUI.reply;
-  ta.value = ""; ta.style.height = "auto"; composerMode(); haptic(); setReply(null);
-  state.messages.push({ id: 0, at: new Date().toISOString(), who: "me", text, channel: "web", buttons: [], reply_to: reply });
-  state.thinking = "думаю"; renderChat({ bottom: true });
-  try { await api("message", { json: { text, ...(reply ? { reply_to: reply.id } : {}) } }); } catch (err) { toast(err.message); }
+  const text = ta?.value.trim();
+  if (!text || chatUI.sending) return;
+  const reply = chatUI.reply, clear = draftSubmitted(ta);
+  chatUI.sending = true;
+  composerMode();
+  haptic();
+  try {
+    await api("message", { json: { text, ...(reply ? { reply_to: reply.id } : {}) } });
+    clear();
+    if (chatUI.reply === reply) setReply(null);
+    resizeComposer();
+    if (state.tab === "chat") await load("chat");
+  } catch (err) { toast(err.message); }
+  finally { chatUI.sending = false; composerMode(); }
 }
 
 /* Ответ на сообщение уходит и с голосовым, и с файлом: заголовок X-Reply-To (D52). */
@@ -1476,20 +1568,29 @@ function takeReply() {
 const MAX_FILE = 20 * 1024 * 1024;
 async function sendFiles(files) {
   const ta = $("#msg");
-  let caption = ta.value.trim(), reply = takeReply();
-  for (const file of files) {
-    if (file.size > MAX_FILE) { toast(`«${file.name}» больше 20 МБ — сожми или раздели`); continue; }
-    state.messages.push({ id: 0, at: new Date().toISOString(), who: "me", text: "📎 " + file.name + (caption ? " — " + caption : ""), channel: "web", buttons: [], reply_to: reply });
-    state.thinking = "смотрю файл"; renderChat({ bottom: true });
-    try {
-      const res = await fetch("/api/upload", { method: "POST", body: file, headers: { ...authHeaders(), "Content-Type": file.type || "application/octet-stream",
-        "X-File-Name": encodeURIComponent(file.name), "X-Caption": encodeURIComponent(caption), ...(reply ? { "X-Reply-To": String(reply.id) } : {}) } });
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Ошибка " + res.status);
-      haptic();
-    } catch (err) { toast(err.message); }
-    caption = ""; reply = null;
-  }
-  ta.value = ""; ta.style.height = "auto"; composerMode();
+  if (!ta || chatUI.sending) return;
+  const clear = draftSubmitted(ta), originalReply = chatUI.reply;
+  let caption = ta.value.trim(), reply = originalReply;
+  let accepted = false;
+  chatUI.sending = true;
+  composerMode();
+  try {
+    for (const file of files) {
+      if (file.size > MAX_FILE) { toast(`«${file.name}» больше 20 МБ — сожми или раздели`); continue; }
+      try {
+        const res = await fetch("/api/upload", { method: "POST", body: file, headers: { ...authHeaders(), "Content-Type": file.type || "application/octet-stream",
+          "X-File-Name": encodeURIComponent(file.name), "X-Caption": encodeURIComponent(caption), ...(reply ? { "X-Reply-To": String(reply.id) } : {}) } });
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Ошибка " + res.status);
+        if (!accepted) {
+          accepted = true; clear(); resizeComposer();
+          if (chatUI.reply === originalReply) setReply(null);
+        }
+        caption = ""; reply = null;
+        haptic();
+      } catch (err) { toast(err.message); }
+    }
+    if (accepted && state.tab === "chat") await load("chat");
+  } finally { chatUI.sending = false; composerMode(); }
 }
 
 let recorder, chunks = [], recStart = 0;
@@ -1549,9 +1650,10 @@ function captureHtml() {
 }
 function bindCapture(root) {
   const save = root.querySelector("#n-save"); if (!save) return;
+  const [box] = bindDrafts(root, ["inbox"], "#n-cap");
   save.onclick = async () => {
-    const box = root.querySelector("#n-cap"), text = box.value.trim(); if (!text) return;
-    try { const r = await api("capture", { json: { text } }); notify("success"); toast("Записано" + (r.path ? ": " + r.path : "")); box.value = ""; } catch (err) { toast(err.message); }
+    const text = box.value.trim(), clear = draftSubmitted(box); if (!text) return;
+    try { const r = await api("capture", { json: { text } }); clear(); notify("success"); toast("Записано" + (r.path ? ": " + r.path : "")); } catch (err) { toast(err.message); }
   };
 }
 
@@ -1977,24 +2079,29 @@ const TOOLS = [
 function renderEditor() {
   const n = state.note;
   const draft = draftGet(n.path);
-  const text = draft && draft.sha === n.sha ? draft.text : n.text;
+  const text = draft?.text ?? n.text, baseSha = draft?.sha ?? n.sha;
   const root = noteRoot();
   root.innerHTML = `<div class="note-bar editing"><button id="e-cancel" class="note-back">Отмена</button>
       <span class="note-bar-title">${esc(noteName(n.path))}</span><button id="e-save" class="pill primary" title="Ctrl+S">Сохранить</button></div>
     <div class="md-tools">${TOOLS.map(([label, title], i) => `<button type="button" data-tool="${i}" title="${title}" aria-label="${title}">${esc(label)}</button>`).join("")}</div>
     <textarea id="e-text" class="md-source" spellcheck="true" autocapitalize="sentences">${esc(text)}</textarea>
-    ${draft && draft.sha === n.sha && draft.text !== n.text ? `<p class="muted small">Восстановлен несохранённый черновик.</p>` : ""}`;
+    ${draft && draft.text !== n.text ? `<p class="muted small">${draft.sha === n.sha ? "Восстановлен несохранённый черновик." : "Восстановлен черновик. Заметка изменилась, при сохранении Arvix предложит выбрать версию."}</p>` : ""}`;
   const ta = $("#e-text");
+  ta.dataset.baseSha = baseSha;
   const grow = () => { ta.style.height = "auto"; ta.style.height = Math.max(ta.scrollHeight + 4, window.innerHeight * 0.6) + "px"; };
   grow();
-  ta.addEventListener("input", () => { grow(); draftSet(n.path, { sha: n.sha, text: ta.value }); });
+  ta.addEventListener("input", () => { grow(); draftSet(n.path, { sha: baseSha, text: ta.value }); });
   ta.addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
     const start = ta.selectionStart, before = ta.value.slice(0, start), line = before.slice(before.lastIndexOf("\n") + 1);
     const m = line.match(/^(\s*)([-*+] \[[ xX]\] |[-*+] |(\d+)[.)] |> )/);
     if (!m) return;
     e.preventDefault();
-    if (line.trim() === m[2].trim()) { ta.setRangeText("", start - line.length, start, "end"); return; }  // пустой пункт — выйти из списка
+    if (line.trim() === m[2].trim()) {
+      ta.setRangeText("", start - line.length, start, "end");
+      ta.dispatchEvent(new Event("input"));
+      return;
+    }  // пустой пункт — выйти из списка
     const next = m[3] ? m[2].replace(/^\d+/, String(+m[3] + 1)) : m[2].replace(/\[[xX]\]/, "[ ]");
     ta.setRangeText("\n" + m[1] + next, start, ta.selectionEnd, "end");
     ta.dispatchEvent(new Event("input"));
@@ -2024,13 +2131,20 @@ function applyTool(ta, tool) {
 }
 
 async function saveEditor() {
-  const n = state.note, text = $("#e-text").value;
+  const n = state.note, editor = $("#e-text"), text = editor.value;
   if (text === n.text) { state.noteEdit = false; draftSet(n.path, null); renderNote(); return; }
   try {
-    state.note = await api("note", { json: { path: n.path, text, sha: n.sha } });
-    draftSet(n.path, null); state.noteEdit = false; renderNote(); notify("success"); toast("Сохранено");
+    const saved = await api("note", { json: { path: n.path, text, sha: editor.dataset.baseSha } });
+    const latest = draftGet(n.path);
+    if (latest?.text === text && latest.sha === editor.dataset.baseSha) draftSet(n.path, null);
+    else if (latest?.sha === editor.dataset.baseSha) draftSet(n.path, { ...latest, sha: saved.sha });
+    if (state.note?.path === n.path && state.tab === "notes") {
+      state.note = saved; state.noteEdit = Boolean(draftGet(n.path)); renderNote();
+    }
+    notify("success"); toast("Сохранено");
   } catch (err) {
     if (!(err.data && err.data.conflict)) { notify("error"); toast(err.message); return; }
+    if (state.note?.path !== n.path || state.tab !== "notes") return;
     openSheet(`<h2>Заметка изменилась</h2>
       <p class="muted small">Пока ты правил, её изменили на другом устройстве (Obsidian на ноутбуке или Arvix). Выбери версию — вторая не пропадёт молча.</p>
       <div class="field"><label>Их версия</label><pre class="conflict">${esc(err.data.text.slice(0, 1500))}</pre></div>
@@ -2043,7 +2157,9 @@ async function saveEditor() {
         catch (e2) { toast(e2.message); }
       };
       $("#c-theirs").onclick = async () => {
-        try { await api("capture", { json: { text: `Черновик «${noteName(n.path)}» (не сохранён из-за конфликта):\n${text}` } }); } catch (_) { /* Inbox — запасной путь */ }
+        const latest = draftGet(n.path)?.text ?? text;
+        try { await api("capture", { json: { text: `Черновик «${noteName(n.path)}» (не сохранён из-за конфликта):\n${latest}` } }); }
+        catch (failure) { toast(failure.message); return; }
         draftSet(n.path, null); state.noteEdit = false; closeSheet(); openNote(n.path); toast("Взял их версию, твою — в Inbox");
       };
     });
@@ -2844,8 +2960,13 @@ async function sendShared() {
     await cache.delete(req);
   }
   history.replaceState(null, "", "/?tab=chat");
-  if (files.length) { const ta = $("#msg"); if (ta) ta.value = text; await sendFiles(files); }
-  else if (text) { const ta = $("#msg"); if (ta) { ta.value = text; ta.focus(); } }
+  const ta = $("#msg");
+  if (ta && text) {
+    ta.value = [ta.value, text].filter(Boolean).join("\n\n");
+    ta.dispatchEvent(new Event("input"));
+    if (!files.length) ta.focus();
+  }
+  if (files.length) await sendFiles(files);
 }
 
 try { setSideMini(localStorage.getItem(SIDE_KEY) === "1"); } catch (_) { setSideMini(false); }

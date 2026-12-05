@@ -19,7 +19,71 @@ from tests.test_study_course import STEP, TITLE, feedback
 from tests.test_telegram import FakeAPI, FakeBrain, OWNER
 
 
-def run_browser(url, token, pdf):
+def check_drafts(page, note):
+    def tab(name):
+        page.locator(f'#tabs [data-tab="{name}"]').click()
+
+    tab("chat")
+    field = page.locator("#msg")
+    draft = "Мой вопрос\nИ ход решения."
+    field.fill(draft)
+    tab("study")
+    tab("chat")
+    expect(field).to_have_value(draft)
+    page.reload()
+    tab("chat")
+    expect(field).to_have_value(draft)
+    send = page.get_by_role("button", name="Отправить", exact=True)
+    expect(send).to_be_visible()
+    expect(send).not_to_have_class("round send rec")
+
+    page.route("**/api/message", lambda route: route.fulfill(status=503, json={"error": "Связь прервана"}), times=1)
+    page.get_by_role("button", name="Отправить", exact=True).click()
+    expect(page.locator("#toast")).to_have_text("Связь прервана")
+    expect(field).to_have_value(draft)
+    pending = []
+    page.route("**/api/message", lambda route: pending.append(route), times=1)
+    with page.expect_request("**/api/message"):
+        send.click()
+    field.fill("Следующий вопрос, пока первый отправляется")
+    pending[0].fulfill(status=202, json={"queued": True})
+    expect(send).to_be_enabled()
+    expect(field).to_have_value("Следующий вопрос, пока первый отправляется")
+    page.route("**/api/message", lambda route: route.fulfill(status=202, json={"queued": True}), times=1)
+    send.click()
+    expect(field).to_have_value("")
+    tab("study")
+    tab("chat")
+    expect(field).to_have_value("")
+
+    tab("study")
+    page.locator('[data-quick="add"]').click()
+    page.locator("#f-title").fill("Прочитать два доказательства")
+    page.reload()
+    tab("study")
+    page.locator('[data-quick="add"]').click()
+    expect(page.locator("#f-title")).to_have_value("Прочитать два доказательства")
+    page.keyboard.press("Escape")
+
+    def edit_note():
+        tab("notes")
+        page.locator(f'[data-path="{note.name}"]').click()
+        page.get_by_role("button", name="Править", exact=True).click()
+
+    edit_note()
+    page.locator("#e-text").fill("Мои несохранённые мысли")
+    note.write_text("Новая версия из Obsidian", encoding="utf-8")
+    page.reload()
+    edit_note()
+    expect(page.locator("#e-text")).to_have_value("Мои несохранённые мысли")
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.get_by_role("heading", name="Заметка изменилась")).to_be_visible()
+    assert note.read_text(encoding="utf-8") == "Новая версия из Obsidian"
+    page.reload()
+    tab("study")
+
+
+def run_browser(url, token, pdf, note):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome")
         page = browser.new_page(viewport={"width": 390, "height": 844}, service_workers="block")
@@ -28,6 +92,7 @@ def run_browser(url, token, pdf):
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.add_init_script('localStorage.setItem("arvix_token", ' + json.dumps(token) + ')')
         page.goto(url)
+        check_drafts(page, note)
         page.get_by_role("button", name="Практикум").click()
         page.locator("#st-topic-input").fill(TITLE)
         page.get_by_role("button", name="Готово", exact=True).click()
@@ -47,6 +112,9 @@ def run_browser(url, token, pdf):
         page.get_by_role("button", name="Лист PDF").click()
         expect(page.get_by_role("link", name="Открыть PDF")).to_have_attribute("target", "_blank")
         page.get_by_label("Твоя попытка").fill("2 / 8")
+        page.reload()
+        page.locator("[data-topic]").filter(has_text=TITLE).first.click()
+        expect(page.get_by_label("Твоя попытка")).to_have_value("2 / 8")
         page.get_by_role("button", name="Отправить попытку").click()
         expect(page.locator("#sheet").get_by_text("Подсказка: Посмотри, какая величина в числителе.", exact=True)).to_be_visible(timeout=15_000)
         page.get_by_label("Твоя попытка").fill("8 / 2 = 4 км/ч")
@@ -74,6 +142,8 @@ def main():
         os.environ["ARVIX_CONFIG_DIR"] = str(root / "cfg")
         vault = root / "vault"
         (vault / ".obsidian").mkdir(parents=True)
+        note = vault / "Черновик.md"
+        note.write_text("Исходная заметка", encoding="utf-8")
         pdf = root / "Источник.pdf"
         pdf.write_bytes(render(TITLE, ["Скорость равна пути, делённому на время."]))
         cfg = load_config()
@@ -90,7 +160,7 @@ def main():
 
         def run(url):
             try:
-                run_browser(url, app.token, pdf)
+                run_browser(url, app.token, pdf, note)
             except Exception as exc:
                 errors.put(exc)
 
