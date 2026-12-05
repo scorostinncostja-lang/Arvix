@@ -212,6 +212,13 @@ def build_context(core: Any, *, message: str = "", gentle: bool | None = None) -
             done = sum(1 for g in st.goals.values() if g.get("parent_id") == goal["id"] and g.get("status") == "done")
             nxt = min(stages, key=lambda g: g.get("deadline") or "9999")
             lines.append(f"ЭТАПЫ: {done}/{done + len(stages)} пройдено · следующий: [{nxt['id']}] {nxt['title']}" + (f" до {nxt['deadline']}" if nxt.get("deadline") else ""))
+    competing = sorted((g for g in goals if main and g["id"] != main[0]["id"]
+                        and not g.get("parent_id")), key=lambda g: (g.get("deadline") or "9999", g["title"]))[:6]
+    if competing:
+        lines.append("ДРУГИЕ АКТИВНЫЕ ЦЕЛИ (делят недельный бюджет):")
+        for goal in competing:
+            details = [goal.get("deadline") and f"до {goal['deadline']}", goal.get("metric")]
+            lines.append(f"  [{goal['id']}] {goal['title']}" + "".join(f" · {part}" for part in details if part))
     traits = sorted(st.traits.values(), key=lambda t: -int(t.get("severity", 3)))[:4]
     if traits:
         lines.append("ЧЕРТЫ: " + " · ".join(f"{t['kind']}: {t['title']}" + (f" → {t['counter_strategy']}" if t.get("counter_strategy") else "") for t in traits))

@@ -19,7 +19,7 @@ from typing import Any
 from arvix.vault import render_template
 
 MAX_STEPS = 6
-NOTE_BLOCK = "как"  # блок в заметке дня: %% arvix:как %% … %% /arvix:как %%
+NOTE_BLOCK = "как"  # идентификатор блока в журнале
 
 SCHEMA = {
     "type": "object",

@@ -126,7 +126,7 @@ def hook_context(core: Any) -> str:
         tone_block(st.mode, st.mentor_enabled),
     ]
     if not gentle:
-        parts += [constitution(st.profile, gentle=False, sections=("decision_rule", "critical", "navigator")), fewshot(gentle=False, only="harsh")]
+        parts += [constitution(st.profile, gentle=False, sections=("decision_rule", "critical", "navigator", "mentor_mind")), fewshot(gentle=False, only="harsh")]
     parts.append("<context>\n" + build_context(core, gentle=gentle) + "\n</context>")
     if not gentle:
         parts.append(first_session_block(core))

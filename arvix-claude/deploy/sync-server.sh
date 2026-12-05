@@ -52,9 +52,13 @@ EOF
 fi
 
 step "Установка на сервере"
-"${SSH[@]}" 'bash ~/src/arvix-claude/deploy/install.sh && ~/.local/bin/arvix init-home >/dev/null && ~/.local/bin/arvix doctor' || true
+"${SSH[@]}" 'bash ~/src/arvix-claude/deploy/install.sh && ~/.local/bin/arvix init-home >/dev/null'
 
-[[ "$INIT" == "--init" ]] || exit 0  # обновление: дальше — только шаги первой настройки
+if [[ "$INIT" != "--init" ]]; then
+  step "Проверка службы на сервере"
+  "${SSH[@]}" 'systemctl --user is-active arvix-telegram && ~/.local/bin/arvix doctor'
+  exit 0
+fi
 
 cat <<EOF
 

@@ -21,7 +21,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-from arvix import action_intent, guide, interview, load, rules, safety, tools, weather
+from arvix import action_intent, guide, interview, learning_focus, load, rules, safety, tools, weather
 from arvix.memory import Memory, export_transcripts
 from arvix.brain import (
     DEBRIEF_SCHEMA,
@@ -46,6 +46,19 @@ from arvix.tts import TTS, TTSError
 from arvix.telegram import fmt
 from arvix.telegram import templates as tpl
 from arvix.telegram.api import TelegramAPI, TelegramError
+
+LESSON_RULES = """Режим обучения. Используй историю текущей темы. Уточни неизвестные цель, срок,
+текущий уровень, доступные дни, пример задания. За раз задай максимум два неизвестных вопроса, используй ответ ученика.
+Свяжи маршрут с наблюдаемым результатом. Для экзамена начни с «Задание 1» по конкретной теме и попроси показать ход.
+Покажи краткое правило или маленький аналог по шагам и задай одно упражнение на его применение.
+После вопроса остановись и дождись попытки. Затем укажи точное место ошибки, дай одну подсказку
+и попроси повторить. Для проверки переноса предложи новый пример без подсказки.
+Атомарную заметку ученик пишет своими словами. Для языка проверь собственную фразу в новой ситуации.
+Для музыки отделяй смену аккорда, ритм и вокал. Уточни, где сбился, если записи исполнения нет.
+Сверяй срок с остальными целями, недельным бюджетом и фактическими отчётами из контекста.
+Укажи, какой блок переносится, если времени мало. Длительность впервые оцени диапазоном,
+пересмотри после замера. Покажи факт из отчёта, возможную причину и один проверяемый шаг.
+Не приписывай человеку лень, не выдумывай биографии и результаты. Для печати предложи сказать «Пришли PDF»."""
 
 log = logging.getLogger("arvix.telegram")
 AWAIT = "tg_await"
@@ -506,6 +519,21 @@ class Bot:
             if text == previous:
                 return  # повтор, отправленный, пока бот был без сети
             self.converse(text, voice=voice)
+            return
+        if self.core.store.kv_get("lesson_topic") and re.match(r"итог занятия\b", text, re.I):
+            self.cmd_result(re.sub(r"^итог занятия[:\s]*", "", text, flags=re.I))
+            return
+        if sheet := re.fullmatch(r"(?:дай|сделай|пришли)\s+(?:мне\s+)?(?:pdf|пдф)(?:\s+по теме\s+(.+))?[.!]?", text, re.I | re.S):
+            self.cmd_worksheet(sheet[1] or "")
+            return
+        if pace := re.fullmatch(r"рассчитай темп[:\s]+(.+)", text, re.I | re.S):
+            self.cmd_pace(pace[1].strip())
+            return
+        if text.casefold() in {"закончи занятие", "выйди из режима обучения"}:
+            self.cmd_learn("стоп")
+            return
+        if entry := re.fullmatch(r"(?:научи меня|хочу научиться|хочу подготовиться к|начнём занятие по теме)\s+(.+)", text, re.I | re.S):
+            self.cmd_learn(entry[1])
             return
         if (waiting and waiting.get("kind") in {"report", "partial", "fail_reason", "focus_note"}
                 and action_intent.asks_for_conversation(text)):
@@ -1353,6 +1381,14 @@ class Bot:
             # Звонка в приложении больше нет (D52) — озвучивать ответ целиком некому.
             extra += ("\n<dictated>Человек надиктовал это голосом; распознавание могло исказить слова — понимай по смыслу. "
                       "Ответ он прочитает текстом: обычный ответ по правилам канала, не пересказ для слуха.</dictated>")
+        lesson = core.store.kv_get("lesson_topic") if core.state.mentor_enabled and core.effective_mode() != "red" else None
+        if lesson:
+            extra += "\n" + LESSON_RULES + "\nТема занятия: " + lesson
+            prior = core.state.study_focus.get(learning_focus.topic_key(lesson)) or {}
+            if score := prior.get("score"):
+                extra += f"\nПоследняя самостоятельная попытка: {score['correct']} из {score['total']}."
+            if prior.get("mistakes"):
+                extra += "\nОшибка со слов ученика: " + prior["mistakes"]
         if core.store.kv_get("answer_mode"):
             core.store.kv_del("answer_mode")
             extra += "\n<answer_mode>Человек запросил готовый ответ. Дай полный ответ с источниками и action learning_question с direct=true.</answer_mode>"
@@ -1373,6 +1409,13 @@ class Bot:
         if seen := self.messenger_block():
             extra += "\n" + seen
         allowed = action_intent.allowed_actions(text, ACTION_TYPES)
+        if lesson:
+            allowed = set(allowed) - {"note", "write_note", "task_guide"}
+            # «Решил два примера» is a practice attempt, not a report for an unrelated task.
+            request = action_intent.normalized(text).strip()
+            for kind in ("complete_task", "fail_task"):
+                if not action_intent.COMMAND[kind].match(request):
+                    allowed.discard(kind)
         blocked = sorted(set(ACTION_TYPES) - allowed)
         if blocked:
             extra += ("\n<action_permissions>На эту реплику код отклонит: " + ", ".join(blocked)
@@ -1422,6 +1465,8 @@ class Bot:
             # Текст головы мог сообщить об уже выполненном действии, которое код отклонил.
             reply = ("Давай сначала разберём, что мешает начать."
                      if action_intent.asks_for_conversation(text) else "")
+            if lesson:
+                reply = "Покажи свою попытку. Если застрял, пришли последнюю строку или опиши конкретное движение."
         self.reply(reply, self.receipt(done, failed, warnings), voice_note=voice_note, reply_to=result.get("reply_to"))
         if done:
             self.refresh_panel()
@@ -1672,7 +1717,8 @@ class Bot:
 
     def on_command(self, text: str) -> None:
         self.log_in(text)
-        head, _, rest = text.partition(" ")
+        parts = text.split(maxsplit=1)
+        head, rest = parts[0], parts[1] if len(parts) == 2 else ""
         name = head[1:].split("@")[0].lower()
         handler = getattr(self, f"cmd_{name}", None)
         if handler is None:
@@ -1762,6 +1808,77 @@ class Bot:
             self.on_menu("add")
             return
         self.quick_add(fields)
+
+    def cmd_pace(self, rest: str) -> None:
+        from arvix.pace import estimate
+
+        if self.core.effective_mode() == "red" or not self.core.state.mentor_enabled:
+            self.send("К планированию можно вернуться после восстановления.")
+            return
+        self.send(estimate(self.core, rest))
+
+    def cmd_learn(self, rest: str) -> None:
+        if rest.casefold() in {"off", "стоп", "выкл"}:
+            self.core.store.kv_del("lesson_topic")
+            self.send("Занятие завершено.")
+            return
+        if not self.core.state.mentor_enabled or self.core.effective_mode() == "red":
+            self.send("Сейчас действует мягкий режим. Занятие можно продолжить позже.")
+            return
+        if not rest:
+            self.send("Напиши /learn и тему, например /learn Уравнения для ОГЭ.")
+            return
+        self.await_clear()
+        self.core.store.kv_set("lesson_topic", rest[:160])
+        self.converse("Начнём занятие по теме: " + rest[:160])
+
+    def cmd_result(self, rest: str) -> None:
+        topic = self.core.store.kv_get("lesson_topic")
+        if not topic or not self.core.state.mentor_enabled or self.core.effective_mode() == "red":
+            self.send("Для записи результата нужно активное занятие.")
+            return
+        match = re.fullmatch(r"(\d{1,4})\s*(?:/|из)\s*(\d{1,4})(?:[,:;\s]+(.*))?", rest.strip(), re.I | re.S)
+        if not match or not 0 <= int(match[1]) <= int(match[2]) or int(match[2]) == 0:
+            self.send("Напиши, сколько получилось самостоятельно и где была ошибка: «Итог занятия 2 из 3, перепутал знак».")
+            return
+        prior = self.core.state.study_focus.get(learning_focus.topic_key(topic), {})
+        result = learning_focus.run(self, {"action": "record", "topic": topic, "revision": prior.get("revision"),
+                                           "correct": match[1], "total": match[2], "mistakes": match[3] or ""},
+                                    source=self.channel)
+        self.send(f"Записано: {topic}, {match[1]} из {match[2]}. "
+                  + (f"Следующее повторение: {result['review_due']}." if result["review_due"] else "Тема закреплена."))
+
+    def cmd_worksheet(self, rest: str) -> None:
+        from arvix import worksheet
+
+        if not self.core.state.mentor_enabled or self.core.effective_mode() == "red":
+            self.send("Сейчас действует мягкий режим. Лист практики можно запросить позже.")
+            return
+        topic = (rest or self.core.store.kv_get("lesson_topic") or "").strip()[:160]
+        if not topic or self.channel != "telegram":
+            self.send("Для печатного листа напиши в Telegram /worksheet и тему.")
+            return
+        with self.typing_kept():
+            result = self.brain.ask(system="Составь 3 самостоятельных упражнения по теме на русском. "
+                                    "Укажи полные условия, без решений и ответов. Последнее проверяет перенос. "
+                                    "Используй только относящиеся к теме ошибки из истории. Не выдумывай источники.",
+                                    prompt=topic + "\n" + "\n".join(self.history()[-8:]),
+                                    role="learning", schema=worksheet.SCHEMA)
+        try:
+            exercises = (result or {}).get("exercises")
+            data = worksheet.render(topic, exercises)
+        except (ValueError, OSError) as exc:
+            self.send("PDF не создан. " + str(exc))
+            return
+        try:
+            receipt = self.api.upload("sendDocument", {"document": ("practice.pdf", data, "application/pdf")},
+                                      chat_id=self.owner, caption="Реши от руки. Пришли попытку и укажи, где возник вопрос.")
+        except TelegramError:
+            self.send("Telegram не принял PDF. Повтори /worksheet с этой темой.")
+            return
+        self.core.message_out("Лист практики · " + topic + "\n" + "\n".join(
+            f"{i}. {item}" for i, item in enumerate(exercises, 1)), channel=self.channel,
+            tg_id=self.tg_id(receipt.get("message_id")))
 
     def cmd_answer(self, rest: str) -> None:
         self.core.store.kv_set("answer_mode", True)
