@@ -807,12 +807,12 @@ async function openStudyCourse(title, back = null) {
       ${!writable ? `<p class="muted small">Мягкий режим. Маршрут сохранён.</p>` : ""}
       ${error || course.error ? `<p role="alert" class="study-error">${esc(error || course.error)}</p>` : ""}
       <p class="muted small" role="status" data-course-status>${pending ? (course.job.kind === "plan" ? "Арвикс читает материалы и собирает маршрут. Можно закрыть экран." : "Попытка сохранена. Арвикс проверяет её в фоне.") : ""}</p>
-      ${!course.steps.length && active ? `<form data-course-config>
+      ${!course.tasks.length && !course.turns.length && active ? `<details ${course.steps.length ? "" : "open"}><summary>${course.steps.length ? "Изменить цель или срок" : "Цель и срок"}</summary><form data-course-config>
         <div class="field"><label>Чему хочешь научиться<textarea name="goal" rows="2" required maxlength="500" placeholder="Например, решать задания №1–5 ОГЭ без подсказок">${esc(course.goal)}</textarea></label></div>
         <div class="field"><label>Что уже получается<textarea name="level" rows="2" required maxlength="500" placeholder="Какие номера решаешь и где обычно застреваешь">${esc(course.level)}</textarea></label></div>
         <div class="field"><label>К какому сроку<input name="deadline" type="date" required min="${esc(state.data?.date || "")}" value="${esc(course.deadline)}"></label></div>
         <div class="field"><label>Минут на одно занятие<input name="minutes" type="number" min="10" max="120" required value="${course.minutes}"></label></div>
-        <button class="pill">Сохранить цель</button></form>` : ""}
+        <button class="pill">${course.steps.length ? "Сохранить и пересобрать маршрут" : "Сохранить цель"}</button></form></details>` : ""}
       ${step ? `<section class="study-step"><p class="muted small">Занятие ${course.index + 1} из ${course.steps.length} · ${stages[course.stage]}</p>
           <h3>${esc(step.title)}</h3><p><b>Научиться:</b> ${esc(step.criterion)}</p>
           ${step.source ? sourceHtml(step.source, `${step.source.split("/").pop()} ${step.locator}`) : ""}
