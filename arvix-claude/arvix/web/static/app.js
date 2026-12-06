@@ -62,6 +62,48 @@ async function api(path, opts = {}) {
   return data;
 }
 
+// Drafts belong to an individual field and workflow on this device.
+const draftFallback = new Map();
+
+function formDraftGet(key) {
+  if (draftFallback.has(key)) return draftFallback.get(key);
+  try { return localStorage.getItem(key); } catch (_) { return null; }
+}
+
+function formDraftSet(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    draftFallback.delete(key);
+  } catch (_) { draftFallback.set(key, value); }
+}
+
+function bindDrafts(root, scope, ...selectors) {
+  const fields = selectors.map((selector) => root.querySelector(selector)).filter(Boolean);
+  for (const field of fields) {
+    const key = "arvix_form:" + JSON.stringify([...scope, field.id || field.name]);
+    field.dataset.draftKey = key;
+    const saved = formDraftGet(key);
+    if (saved !== null) field.value = saved;
+    field.addEventListener("input", () => formDraftSet(key, field.value));
+  }
+  return fields;
+}
+
+function draftSubmitted(...fields) {
+  const drafts = fields.filter((field) => field?.dataset.draftKey).map((field) =>
+    [field.dataset.draftKey, field.value, formDraftGet(field.dataset.draftKey)]);
+  return () => {
+    for (const [key, submitted, saved] of drafts) {
+      // A late acknowledgement must not erase text typed while the request was in flight.
+      if (formDraftGet(key) !== saved) continue;
+      formDraftSet(key, null);
+      const field = [...document.querySelectorAll("[data-draft-key]")].find((item) => item.dataset.draftKey === key);
+      if (field && field.value === submitted) field.value = "";
+    }
+  };
+}
+
 // --- утилиты -----------------------------------------------------------------------------------
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const hm = (min) => { min = Math.round(min || 0); const h = Math.floor(min / 60), m = min % 60; return h ? `${h}ч${m ? " " + m + "м" : ""}` : `${m}м`; };
@@ -125,6 +167,7 @@ WIDE.addEventListener("change", () => { if (token() || TG) render(); });
 document.querySelectorAll("[data-ic]").forEach((el) => { el.innerHTML = icon(el.dataset.ic); });
 
 function setTab(tab) {
+  if (state.tab === "chat" && tab !== "chat") queueChatDraft(true);  // уходим из чата — черновик сразу на сервер
   if (tab === "chat" && state.tab !== "chat") { chatUI.stick = true; chatUI.unread = 0; }
   if (tab !== "chat") closeMsgMenu();
   state.tab_prev = state.tab;
@@ -166,7 +209,7 @@ async function load(tab = state.tab) {
     if (tab === "chat") {
       const r = await api("messages");
       const last = r.messages.length ? r.messages[r.messages.length - 1].id : 0;
-      state.messages = r.messages; state.thinking = r.thinking || "";
+      state.messages = r.messages; state.thinking = r.thinking || ""; state.chatServerDraft = r.draft || null;
       state.seen = Math.max(state.seen, last);
     }
     if (tab === "progress") state.history = await api("history?days=30");
@@ -243,6 +286,7 @@ function renderToday() {
     html += `<div class="card install-card"><div><b>Arvix как приложение</b><div class="muted small">Иконка на экране, своё окно, без адресной строки</div></div>
       <button class="pill primary" id="install-now">Установить</button></div>`;
   }
+  html += todayThinkHtml(d);  // D69: перерыв после фокуса и практика дня
   const due = (d.study_topics || []).filter((topic) => topic.review_due && topic.review_due <= d.date);
   if (due.length) html += '<button id="study-due" class="card study-topic"><strong>Пора повторить</strong><span class="muted small">' +
     esc(due.slice(0, 3).map((topic) => topic.title).join(" · ")) + '</span></button>';
@@ -266,6 +310,7 @@ function renderToday() {
   html += `</div></div>`;
   view.innerHTML = html;
   bindToday();
+  bindTodayThink(view);
   if ($("#plan-build")) $("#plan-build").onclick = async () => {
     try { await api("button", { json: { data: "s:build" } }); setTab("chat"); }
     catch (err) { toast(err.message); }
@@ -315,13 +360,14 @@ function focusCard(d) {
 function openFocusNoteSheet(session) {
   openSheet(`<h2>Что успел?</h2><p class="muted small">${esc(session.title)} · ${hm(session.minutes)}</p>
     <div class="field"><textarea id="fn-text" rows="3" placeholder="Например: §12 — 5 задач, одна с ошибкой в единицах"></textarea></div>
-    <button class="btn primary" id="fn-save">Записать</button><button class="btn" id="fn-skip">Пропустить</button>`, () => {
+    <button class="btn primary" id="fn-save">Записать</button><button class="btn" id="fn-skip">Пропустить</button>`, (root) => {
+    const [field] = bindDrafts(root, ["focus-note", session.event_id], "#fn-text");
     setTimeout(() => $("#fn-text").focus(), 50);
     $("#fn-skip").onclick = () => { closeSheet(); load("today"); };
     $("#fn-save").onclick = async () => {
-      const note = $("#fn-text").value.trim();
+      const note = field.value.trim(), clear = draftSubmitted(field);
       if (!note) { toast("Пара слов — или «Пропустить»"); return; }
-      try { await api("focus/note", { json: { event: session.event_id, note } }); notify("success"); closeSheet(); toast("Вписал в сессию"); load("today"); }
+      try { await api("focus/note", { json: { event: session.event_id, note } }); clear(); notify("success"); closeSheet(); toast("Вписал в сессию"); load("today"); }
       catch (err) { toast(err.message); }
     };
   });
@@ -402,8 +448,11 @@ function bindFocusSetup() {
     renderToday();
     if (f.target === "topic" && g.dataset.focus === "target") setTimeout(() => $("#focus-topic") && $("#focus-topic").focus(), 30);
   }));
-  const topicEl = $("#focus-topic");
-  if (topicEl) topicEl.addEventListener("input", () => { f.topic = topicEl.value; });
+  const [topicEl] = bindDrafts(view, ["focus"], "#focus-topic");
+  if (topicEl) {
+    f.topic = topicEl.value;
+    topicEl.addEventListener("input", () => { f.topic = topicEl.value; });
+  }
 }
 
 /* Сон (D48): код угадал ночь по «ложусь» и первому сообщению — одно касание; иначе отбой и подъём руками.
@@ -458,7 +507,9 @@ function bindToday() {
       else if (act === "study") { openStudy(id); return; }
       else if (act === "focus-go") {
         const f = state.focusForm, topic = f.target === "topic" ? ($("#focus-topic") ? $("#focus-topic").value.trim() : f.topic) : "";
+        const clear = draftSubmitted($("#focus-topic"));
         await api("focus", { json: { minutes: +f.minutes, task: f.target === "topic" ? null : f.target, topic: topic || null } });
+        clear();
         f.topic = "";
         await load("today");
         toast("Фокус пошёл. Таймер есть и в Telegram.");
@@ -476,9 +527,9 @@ function bindToday() {
   }));
 }
 
-/* «Обучение» (D65): навигатор, а не репетитор. Код ведёт шаги, тему, итог и повторения;
- * Arvix зовётся только кнопкой «Разобрать» — на вопрос или фото решения. */
+/* Обучение: задачи, маршруты практики и повторения. */
 const LADDER_RU = "ошибки → завтра; чисто → 1 · 3 · 7 · 14 · 30 дней";
+const STUDY_RESULT_FIELDS = ["#st-correct", "#st-total", "#st-mistakes", "#st-where"];
 
 function relDay(iso, today) {
   const d = Math.round((new Date(iso) - new Date(today)) / 864e5);
@@ -511,12 +562,13 @@ function renderStudy() {
       <span class="grow"><strong>${esc(t.title)}</strong><span class="muted small">${hm(t.duration_min)} · ${t.guide ? `${t.guide.steps.length} ${plural(t.guide.steps.length, "шаг", "шага", "шагов")}` : "без шагов"}</span></span>
       <span class="study-go" aria-hidden="true">›</span></button>`;
   const topicRowHtml = (t) => `<button class="study-row" data-topic="${esc(t.title)}">
-      <span class="grow"><strong>${esc(t.title)}</strong><span class="muted small">${esc(topicMeta(t, d.date)) || "итога ещё нет"}</span></span>
+      <span class="grow"><strong>${esc(t.title)}</strong><span class="muted small">${esc(t.course_stage && t.course_stage !== "done" ? "Продолжить практикум" : topicMeta(t, d.date)) || "итога ещё нет"}</span></span>
       ${trailHtml(t.history.slice(-5))}<span class="study-go" aria-hidden="true">›</span></button>`;
   view.innerHTML = `<section class="study-home">
     <h1>Обучение</h1>
     ${now ? `<button class="card study-now" data-study-id="${esc(now.id)}"><span class="muted small">Сейчас идёт фокус</span>
       <strong>${esc(now.title)}</strong><span class="pill primary">Открыть занятие</span></button>` : ""}
+    ${thinkCardHtml(d.practice)}
     <section class="card"><h3>Сегодня</h3>
       ${open.length ? open.map(taskRowHtml).join("") : `<p class="muted small">Открытых учебных задач нет.</p>`}
       ${doneN ? `<p class="muted small">Сделано сегодня: ${doneN}</p>` : ""}</section>
@@ -525,12 +577,12 @@ function renderStudy() {
         <span class="muted small">${t.score ? "прошлый раз " + scoreText(t.score) : ""}${t.mistakes ? (t.score ? " · " : "") + esc(t.mistakes.slice(0, 60)) : ""}</span></span></button>
       ${t.review_task ? `<span class="chip green">в плане</span>` : `<button class="pill" data-plan-review="${esc(t.title)}">В план · 20 мин</button>`}</div>`).join("")}</section>` : ""}
     <div class="study-quick">
-      <button class="study-act" data-quick="help"><b>Разобрать</b><span>вопрос или фото решения</span></button>
+      <button class="study-act" data-quick="help"><b>Практикум</b><span>маршрут, материалы и проверка</span></button>
       <button class="study-act" data-quick="record"><b>Записать занятие</b><span>занимался вне плана</span></button>
       <button class="study-act" data-quick="add"><b>+ Учебная задача</b><span>в план дня</span></button>
     </div>
     <section class="card"><h3>Темы${topics.length ? " · " + topics.length : ""}</h3>
-      ${topics.length ? topics.map(topicRowHtml).join("") : `<p class="muted small">Тема появится после первого итога: сколько верно и где ошибки. Повторения Arvix поставит сам (${LADDER_RU}).</p>`}</section>
+      ${topics.length ? topics.map(topicRowHtml).join("") : `<p class="muted small">Открой практикум, чтобы начать новую тему, или запиши итог уже пройденной.</p>`}</section>
     ${d.tools_note ? '<button class="link" id="study-tools">Мои учебные инструменты ↗</button>' : ""}
   </section>`;
   view.querySelectorAll("[data-study-id]").forEach((b) => { b.onclick = () => { haptic(); openStudy(b.dataset.studyId); }; });
@@ -545,6 +597,7 @@ function renderStudy() {
     };
   });
   if ($("#study-tools")) $("#study-tools").onclick = () => openNoteFromToday(d.tools_note);
+  bindThink(view, renderStudy);
 }
 
 function bindStudyRecorder(button, input) {
@@ -576,7 +629,10 @@ function bindStudyRecorder(button, input) {
           const blob = new Blob(audio, { type: recording.mimeType || "audio/webm" });
           if (!blob.size) throw new Error("Пустая запись");
           const r = await api("study-transcribe", { body: blob, headers: { "Content-Type": blob.type } });
-          if (active()) input.value = [input.value.trim(), r.text].filter(Boolean).join(" ").slice(0, 3000);
+          if (active()) {
+            input.value = [input.value.trim(), r.text].filter(Boolean).join(" ").slice(0, 3000);
+            input.dispatchEvent(new Event("input"));
+          }
         } catch (err) { if (active()) toast(err.message); }
         finally { button.disabled = false; button.textContent = "Надиктовать"; }
       };
@@ -618,6 +674,8 @@ function finishFormHtml(doneText = "") {
       <span>из</span><input id="st-total" type="number" inputmode="numeric" min="1" max="999" placeholder="—"></div>
     <div class="field"><label for="st-mistakes">Ошибки — где и почему</label>
       <textarea id="st-mistakes" rows="2" maxlength="1500" placeholder="№2: забыл скобки при подстановке. Пусто — без ошибок"></textarea></div>
+    <div class="field"><label for="st-where">↗ Где ещё работает этот приём? <span class="muted small">— по желанию</span></label>
+      <textarea id="st-where" rows="2" maxlength="1500" placeholder="Ситуация вне учебника: быт, спорт, деньги, другой предмет"></textarea></div>
     <p class="muted small">Повторение поставит Arvix: ${LADDER_RU}.</p></div>`;
 }
 function readFinish(root) {
@@ -630,6 +688,13 @@ function readFinish(root) {
   if (!mistakes && total === "") body.result = "Сделано по плану, без ошибок";
   return body;
 }
+/* «Где ещё?» из итога занятия — практика переноса одним касанием (D69). Ошибка тут не мешает итогу. */
+async function saveTransfer(root, topic) {
+  const where = root.querySelector("#st-where")?.value.trim();
+  if (!where) return false;
+  try { await thinkApi({ op: "start", kind: "transfer", topic, answers: { where }, finish: true }); return true; }
+  catch (err) { toast("«Где ещё?» не записано: " + err.message); return false; }
+}
 function recordToast(step) {
   const due = step.review === "mastered" ? "тема закреплена" : step.review_due ? "повтор " + relDay(step.review_due, state.data?.date || step.review_due) : "";
   toast(["Итог записан", step.closed ? "задача закрыта" : "", due].filter(Boolean).join(" · "));
@@ -638,6 +703,8 @@ function recordToast(step) {
 /* Занятие по задаче: текущий шаг крупно, «Сделал» двигает дальше (код, без модели), в конце — итог.
  * Номер шага — только в этом браузере: это указатель, а не факт для журнала. */
 function openStudy(id, topicOverride = "") {
+  const course = (state.data?.study_topics || []).find((topic) => topic.course_task_ids?.includes(id));
+  if (course) return openStudyCourse(course.title);
   const t = findTask(id);
   if (!t) return;
   const steps = t.guide?.steps || [];
@@ -645,6 +712,7 @@ function openStudy(id, topicOverride = "") {
   let at = Math.min(+(localStorage.getItem(key) || 0), steps.length);
   let finishing = !steps.length || at >= steps.length;
   let topic = null, timer;
+  const recall = (state.data?.practice?.habits || []).some((h) => h.key === "explain" && h.active);  // D69: привычка «Объясни по памяти»
   const setAt = (n) => { at = Math.max(0, Math.min(n, steps.length)); localStorage.setItem(key, String(at)); };
   const focus = () => { const f = state.data?.focus; return f && f.task_id === id ? f : null; };
   const left = (f) => {
@@ -659,6 +727,8 @@ function openStudy(id, topicOverride = "") {
       <div><h2>${esc(t.title)}</h2>
         <button class="chip study-topic-chip" id="st-topic">Тема: ${esc(topic?.title || "…")} ✎</button></div>
       ${last ? `<p class="muted small">${esc(last)}</p>` : ""}
+      ${recall && !finishing ? `<div class="think-cue">🗣 Первые 3–5 минут — по памяти: что помнишь о «${esc(topic?.title || t.title)}»? Потом открывай материал.
+        <button class="link small" data-st="recall">Записать, что помню →</button></div>` : ""}
       ${f ? `<div class="study-timer">${f.paused_at ? "Пауза" : "Фокус"} · <b id="st-left">${left(f)}</b></div>`
           : t.status === "planned" ? `<button class="pill" data-st="start">${icon("play")} Таймер ${hm(t.duration_min)}</button>` : ""}
       ${error ? `<p role="alert" class="study-error">${esc(error)}</p>` : ""}
@@ -681,6 +751,7 @@ function openStudy(id, topicOverride = "") {
         ${t.guide?.save ? `<p class="muted small">Записать: ${esc(t.guide.save)}</p>` : ""}</details>` : ""}
       <div class="pills"><button class="pill" data-st="note">📝 Конспект</button><button class="pill" id="st-close">Закрыть</button></div>
     </div>`, (root) => {
+      bindDrafts(root, ["study-result", id], ...STUDY_RESULT_FIELDS);
       root.querySelector("#st-close").onclick = closeSheet;
       root.querySelector("#st-topic").onclick = () => chooseTopic(topic?.title || "", (chosen) => { topicOverride = chosen; reload(); });
       root.querySelectorAll("[data-st]").forEach((b) => { b.onclick = () => act(b.dataset.st, b); });
@@ -703,6 +774,7 @@ function openStudy(id, topicOverride = "") {
     if (op === "finish") { finishing = true; return draw(); }
     if (op === "help") return openStudyHelp({ taskId: id, topic: topic?.title, back: () => openStudy(id, topicOverride) });
     if (op === "guide") { askGuide(t); return; }
+    if (op === "recall") { startPractice("explain", { topic: topic?.title || t.title }, () => {}); return; }
     button.disabled = true;
     try {
       if (op === "start") {
@@ -715,8 +787,12 @@ function openStudy(id, topicOverride = "") {
         return openNoteFromToday(r.note_path);
       }
       if (op === "record") {
-        const body = { action: "record", topic: topic.title, revision: topic.revision, close: true, ...readFinish($("#sheet")) };
+        const sheet = $("#sheet");
+        const body = { action: "record", topic: topic.title, revision: topic.revision, close: true, ...readFinish(sheet) };
+        const clear = draftSubmitted(...STUDY_RESULT_FIELDS.map((selector) => sheet.querySelector(selector)));
         const r = await studyApi(body, id);
+        await saveTransfer(sheet, topic.title);
+        clear();
         if (focus()) await api("focus/stop", { json: {} }).catch(() => null);
         localStorage.removeItem(key);
         notify("success"); recordToast(r); closeSheet(); load(state.tab);
@@ -743,65 +819,201 @@ function topicInputHtml(value = "") {
     <datalist id="known-study-topics">${(state.data?.study_topics || []).map((t) => `<option value="${esc(t.title)}"></option>`).join("")}</datalist></div>`;
 }
 
-/* Разбор — единственное место, где зовётся модель. Ничего не записывает в итог. */
-function openStudyHelp({ taskId = null, topic = "", back = null }) {
-  let photo, answer;
-  const draw = (error = "", draft = "") => {
-    openSheet(`<div class="study-session">
-      <h2>Разобрать с Arvix</h2>
-      ${topic ? `<p class="muted small">Тема: ${esc(topic)}</p>` : topicInputHtml()}
-      <div class="field"><label for="sh-q">Что не получается</label>
-        <textarea id="sh-q" rows="4" maxlength="3000" placeholder="Условие и твой ход. Где застрял?">${esc(draft)}</textarea></div>
-      <div class="pills">
-        <label class="pill study-file"><input id="sh-photo" type="file" accept="image/*" hidden>📷 ${photo ? esc(photo.name.slice(0, 18)) : "Фото решения"}</label>
-        ${navigator.mediaDevices?.getUserMedia && window.MediaRecorder ? '<button class="pill" id="sh-mic">Надиктовать</button>' : ""}</div>
-      <button class="btn primary" id="sh-go">Разобрать</button>
-      <p class="muted small" id="sh-status" role="status"></p>
-      ${error ? `<p role="alert" class="study-error">${esc(error)}</p>` : ""}
-      ${answer ? `<div class="card study-answer"><p>${esc(answer.feedback)}</p>
-        ${answer.visual ? `<pre class="study-visual">${esc(answer.visual)}</pre>` : ""}
-        ${answer.next_step ? `<p><b>Дальше:</b> ${esc(answer.next_step)}</p>` : ""}
-        ${answer.source ? `<p class="muted small">${esc(answer.source)}</p>` : ""}</div>` : ""}
-      <div class="pills"><button class="pill" id="sh-back">${back ? "← К занятию" : "Закрыть"}</button></div>
-    </div>`, (root) => {
-      root.querySelector("#sh-back").onclick = () => (back ? back() : closeSheet());
-      const mic = root.querySelector("#sh-mic");
-      if (mic) bindStudyRecorder(mic, root.querySelector("#sh-q"));
-      root.querySelector("#sh-photo").onchange = (e) => { photo = e.target.files[0] || photo; draw("", root.querySelector("#sh-q").value); };
-      root.querySelector("#sh-go").onclick = () => submit(root);
-    });
-  };
-  const submit = async (root) => {
-    const q = root.querySelector("#sh-q").value.trim();
-    const name = topic || root.querySelector("#st-topic-input")?.value.trim() || "";
-    if (!name && !taskId) { toast("Укажи тему"); return; }
-    if (!q && !photo) { root.querySelector("#sh-q").focus(); return; }
-    root.querySelector("#sh-go").disabled = true;
-    root.querySelector("#sh-status").textContent = "Arvix разбирает… 10–60 секунд";
-    const alive = () => root.isConnected && !$("#sheet").classList.contains("hidden");
-    try {
-      const opened = await studyApi({ action: "open", topic: name || undefined }, taskId);
-      const image = photo ? await encodeStudyPhoto(photo) : undefined;
-      const r = await studyApi({ action: "help", topic: opened.title, revision: opened.revision, question: q, photo: image }, taskId);
-      topic = r.title; answer = r.help; photo = undefined;
-      if (alive()) draw("", q);
-    } catch (err) { if (alive()) draw(err.message, q); }
-  };
-  draw();
+let courseScreenId = 0;
+function openStudyHelp({ topic = "", back = null }) {
+  if (topic) return openStudyCourse(topic, back);
+  chooseTopic("", (name) => openStudyCourse(name, back));
 }
 
+async function openStudyCourse(title, back = null) {
+  const id = String(++courseScreenId);
+  const path = `study-course?topic=${encodeURIComponent(title)}`;
+  let snapshot, notes = [], uploadPhoto, pollTimer;
+  const current = () => {
+    const screen = $("#sheet .study-course");
+    return screen?.dataset.courseScreen === id && !$("#sheet").classList.contains("hidden") ? screen : null;
+  };
+  const close = () => { clearTimeout(pollTimer); back ? back() : closeSheet(); load(state.tab); };
+  const start = () => openSheet(`<div class="study-session study-course" data-course-screen="${id}"><h2>${esc(title)}</h2>
+    <p role="status">Открываю практикум…</p></div>`);
+  const get = async (withSources = false) => {
+    const data = await api(path + (withSources ? "&sources=1" : ""));
+    if (withSources) notes = data.suggestions || [];
+    return data;
+  };
+  const poll = () => {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(async () => {
+      if (!current()) return;
+      try {
+        snapshot = await get();
+        if (!current()) return;
+        if (snapshot.pending) return poll();
+        draw();
+        load(state.tab);
+      } catch (error) { if (current()) draw(error.message); }
+    }, 1400);
+  };
+  const mutate = async (action, data = {}, clear = () => {}) => {
+    if (!current()) return;
+    const status = current().querySelector("[data-course-status]");
+    status.textContent = "Сохраняю…";
+    current().querySelectorAll("button, input, textarea").forEach((el) => { el.disabled = true; });
+    try {
+      snapshot = await api("study-course", { json: { action, topic: title, revision: snapshot.revision, ...data } });
+      clear();
+      if (!current()) return;
+      if (action === "attempt") uploadPhoto = undefined;
+      draw();
+      load(state.tab);
+    } catch (error) { if (current()) draw(error.message); }
+  };
+  const openNote = (notePath) => { closeSheet(); openNoteFromToday(notePath); };
+  const sourceHtml = (source, label) => {
+    if (!source) return "";
+    return source.endsWith(".md") ? `<button class="link small" data-course-note="${esc(source)}">${esc(label)}</button>`
+      : `<a class="link small" data-asset="${esc(source)}" rel="noopener">${esc(label)}</a>`;
+  };
+  function draw(error = "") {
+    const { course, pending, writable } = snapshot;
+    const step = course.steps[course.index];
+    const attempt = ["practice", "transfer"].includes(course.stage) && step;
+    const active = writable && !pending;
+    const stages = { practice: "Практика", transfer: "Новый пример без подсказки", reflection: "Вывод своими словами", done: "Маршрут пройден" };
+    const recent = course.turns.filter((t) => t.step === course.index).slice(-1)[0];
+    const ready = Boolean(course.deadline);
+    openSheet(`<div class="study-session study-course" data-course-screen="${id}">
+      <div><h2>${esc(title)}</h2>${ready ? `<p class="muted small">До ${esc(course.deadline)} · до ${course.minutes} мин на занятие</p>` : ""}</div>
+      ${!writable ? `<p class="muted small">Мягкий режим. Маршрут сохранён.</p>` : ""}
+      ${error || course.error ? `<p role="alert" class="study-error">${esc(error || course.error)}</p>` : ""}
+      <p class="muted small" role="status" data-course-status>${pending ? (course.job.kind === "plan" ? "Арвикс читает материалы и собирает маршрут. Можно закрыть экран." : "Попытка сохранена. Арвикс проверяет её в фоне.") : ""}</p>
+      ${!course.tasks.length && !course.turns.length && active ? `<details ${course.steps.length ? "" : "open"}><summary>${course.steps.length ? "Изменить цель или срок" : "Цель и срок"}</summary><form data-course-config>
+        <div class="field"><label>Чему хочешь научиться<textarea name="goal" rows="2" required maxlength="500" placeholder="Например, решать задания №1–5 ОГЭ без подсказок">${esc(course.goal)}</textarea></label></div>
+        <div class="field"><label>Что уже получается<textarea name="level" rows="2" required maxlength="500" placeholder="Какие номера решаешь и где обычно застреваешь">${esc(course.level)}</textarea></label></div>
+        <div class="field"><label>К какому сроку<input name="deadline" type="date" required min="${esc(state.data?.date || "")}" value="${esc(course.deadline)}"></label></div>
+        <div class="field"><label>Минут на одно занятие<input name="minutes" type="number" min="10" max="120" required value="${course.minutes}"></label></div>
+        <button class="pill">${course.steps.length ? "Сохранить и пересобрать маршрут" : "Сохранить цель"}</button></form></details>` : ""}
+      ${step ? `<section class="study-step"><p class="muted small">Занятие ${course.index + 1} из ${course.steps.length} · ${stages[course.stage]}</p>
+          <h3>${esc(step.title)}</h3><p><b>Научиться:</b> ${esc(step.criterion)}</p>
+          ${step.source ? sourceHtml(step.source, `${step.source.split("/").pop()} ${step.locator}`) : ""}
+          ${course.exercise ? `<p class="study-do">${esc(course.exercise)}</p>` : ""}</section>` : ""}
+      ${recent && !pending ? `<section class="card"><p>${esc(recent.evidence)}</p>
+        ${recent.hint && !recent.passed ? `<p><b>Подсказка:</b> ${esc(recent.hint)}</p>` : ""}
+        ${recent.source ? sourceHtml(recent.source, `${recent.source.split("/").pop()} ${recent.locator}`) : ""}</section>` : ""}
+      ${attempt && active ? `<div class="field"><label for="course-attempt">Твоя попытка</label>
+        <textarea id="course-attempt" rows="4" maxlength="3000" placeholder="Покажи ход или напиши, где застрял">${esc(course.last_input?.text || "")}</textarea></div>
+        <div class="pills"><label class="pill study-file"><input id="course-photo" type="file" accept="image/*" hidden>
+          <span>${esc(uploadPhoto?.name || (course.last_input?.photo ? "Фото сохранено · заменить" : "Фото решения"))}</span></label>
+          ${navigator.mediaDevices?.getUserMedia && window.MediaRecorder ? `<button class="pill" data-course-action="mic">Надиктовать</button>` : ""}
+          ${course.sheet ? sourceHtml(course.sheet, "Открыть PDF") : `<button class="pill" data-course-action="worksheet">Лист PDF</button>`}</div>
+        <button class="btn primary" data-course-action="attempt">Отправить попытку</button>` : ""}
+      ${course.stage === "reflection" && active ? `<label class="field">Какое правило сработало и как проверить себя?
+        <textarea id="course-reflection" rows="3" maxlength="2000" placeholder="Объясни своими словами"></textarea></label>
+        <label class="field">↗ Где ещё применю это? <span class="muted small">— по желанию</span>
+        <textarea id="st-where" rows="2" maxlength="1500" placeholder="Ситуация вне учебника"></textarea></label>
+        <label><input id="course-save-note" type="checkbox"> Записать мой вывод в Obsidian</label>
+        <button class="btn primary" data-course-action="reflection">Сохранить вывод и завершить шаг</button>` : ""}
+      ${course.stage === "done" ? `<section class="card"><h3>Маршрут пройден</h3><p>Попытки и выводы сохранены. Повторение появится в списке тем.</p>
+        ${course.reflection_path ? sourceHtml(course.reflection_path, "Открыть мои выводы") : ""}</section>` : ""}
+      ${course.steps.length ? `<details ${course.tasks.length ? "" : "open"}><summary>Маршрут${course.tasks.length ? " в плане" : ""}</summary><ol>
+        ${course.steps.map((item, index) => `<li>${esc(item.title)} · ${item.minutes} мин${course.tasks[index] ? ` · ${esc(course.tasks[index].date)}` : ""}
+          ${index < course.index ? " ✓" : ""}<br><span class="muted small">${esc(item.criterion)}</span></li>`).join("")}</ol>
+          ${active && !course.tasks.length && course.stage !== "done" ? `<button class="pill" data-course-action="schedule">Добавить цель и занятия в план</button>` : ""}</details>` : ""}
+      <details ${!course.steps.length ? "open" : ""}><summary>Материалы · ${course.sources.length}</summary>
+        ${course.sources.map((src, index) => `<div class="pills">${sourceHtml(src.path, src.path.split("/").pop() + (src.path.endsWith(".pdf") ? ` · стр. ${src.page}` : ""))}
+          ${active ? `<button class="link small" data-source-remove="${index}">Убрать</button>` : ""}</div>`).join("")}
+        ${active ? `<label class="field">Учебник или задание PDF<input id="course-source-pdf" type="file" accept="application/pdf,.pdf"></label>
+          <label class="field">Первая нужная страница<input id="course-source-page" type="number" min="1" max="10000" value="1"></label>
+          <button class="pill" data-course-action="upload">Добавить PDF</button>
+          ${notes.length ? `<p class="muted small">Найдено в твоих заметках</p>${notes.map((n, i) =>
+            `<button class="link small" data-source-note="${i}">+ ${esc(n.path.split("/").pop())}</button>`).join("")}` : ""}` : ""}</details>
+      ${active && ready && !course.steps.length ? `<button class="btn primary" data-course-action="plan">Собрать маршрут</button>` : ""}
+      ${course.turns.length ? `<details><summary>Журнал попыток · ${course.turns.length}</summary>${course.turns.slice().reverse().map((t) =>
+        `<section class="card"><p class="muted small">Занятие ${t.step + 1} · ${stages[t.stage]}</p><p><b>${esc(t.question)}</b></p>
+        ${t.text ? `<p>${esc(t.text)}</p>` : ""}${t.photo ? sourceHtml(t.photo, "Фото моей попытки") : ""}
+        ${t.evidence ? `<p>${esc(t.evidence)}</p>` : ""}${t.hint ? `<p>${esc(t.hint)}</p>` : ""}</section>`).join("")}</details>` : ""}
+      <button class="pill" data-course-action="close">${back ? "← К занятию" : "Закрыть"}</button></div>`, (root) => {
+      hydrateAssets(root);
+      root.querySelectorAll("[data-course-note]").forEach((b) => { b.onclick = () => openNote(b.dataset.courseNote); });
+      root.querySelectorAll("[data-source-remove]").forEach((b) => { b.onclick = () => mutate("remove", course.sources[b.dataset.sourceRemove]); });
+      root.querySelectorAll("[data-source-note]").forEach((b) => { b.onclick = () => mutate("attach", notes[b.dataset.sourceNote]); });
+      const config = root.querySelector("[data-course-config]");
+      if (config) {
+        const fields = bindDrafts(config, ["course-setup", title], "[name=goal]", "[name=level]", "[name=deadline]", "[name=minutes]");
+        config.onsubmit = (e) => {
+          e.preventDefault();
+          mutate("configure", Object.fromEntries(new FormData(config)), draftSubmitted(...fields));
+        };
+      }
+      bindDrafts(root, ["course", title, course.index, course.stage], "#course-attempt", "#course-reflection");
+      const photo = root.querySelector("#course-photo");
+      if (photo) photo.onchange = () => {
+        uploadPhoto = photo.files[0];
+        photo.nextElementSibling.textContent = uploadPhoto?.name || "Фото решения";
+      };
+      root.querySelectorAll("[data-course-action]").forEach((b) => {
+        if (b.dataset.courseAction === "mic") bindStudyRecorder(b, root.querySelector("#course-attempt"));
+        else b.onclick = () => action(b.dataset.courseAction, root, b);
+      });
+    });
+    if (pending) poll();
+  }
+  async function action(op, root, button) {
+    if (op === "close") return close();
+    const input = root.querySelector("#course-attempt, #course-reflection");
+    const text = input?.value.trim() || "";
+    const clear = draftSubmitted(input);
+    if (op === "reflection") {  // «где ещё?» пишется, только если вывод принят и шаг пройден
+      const where = root.querySelector("#st-where")?.value.trim() || "", before = snapshot.course.index;
+      await mutate(op, { text, save_note: root.querySelector("#course-save-note").checked }, clear);
+      if (where && snapshot.course.index !== before) {
+        thinkApi({ op: "start", kind: "transfer", topic: title, answers: { where }, finish: true }).catch((err) => toast("«Где ещё?» не записано: " + err.message));
+      }
+      return;
+    }
+    if (op === "attempt") {
+      if (!text && !uploadPhoto && !snapshot.course.last_input?.photo) return toast("Напиши ход или добавь фото");
+      button.disabled = true;
+      try {
+        const photo = uploadPhoto ? await encodeStudyPhoto(uploadPhoto) : undefined;
+        return mutate(op, { text, photo, retry_photo: !uploadPhoto }, clear);
+      } catch (error) { if (current()) draw(error.message); }
+      return;
+    }
+    if (op === "upload") {
+      const file = root.querySelector("#course-source-pdf").files[0];
+      if (!file) return toast("Выбери PDF");
+      if (file.size > 20000000) return toast("PDF должен быть до 20 МБ");
+      root.querySelectorAll("button, input, textarea").forEach((el) => { el.disabled = true; });
+      try {
+        const query = new URLSearchParams({ topic: title, revision: snapshot.revision ?? "", page: root.querySelector("#course-source-page").value });
+        snapshot = await api(`study-course/pdf?${query}`, { body: file, headers: { "X-File-Name": encodeURIComponent(file.name) } });
+        if (current()) draw();
+        load(state.tab);
+      } catch (error) { if (current()) draw(error.message); }
+      return;
+    }
+    return mutate(op);
+  }
+  start();
+  try { snapshot = await get(true); if (current()) draw(); }
+  catch (error) { if (current()) { closeSheet(); toast(error.message); } }
+}
 /* Занимался вне плана: тема + итог, без задачи и без модели. */
 function openStudyRecord(topic = "") {
   openSheet(`<div class="study-session"><h2>Записать занятие</h2>${topicInputHtml(topic)}${finishFormHtml()}
     <button class="btn primary" id="sr-save">Записать итог</button></div>`, (root) => {
+    const fields = bindDrafts(root, ["study-record", topic], "#st-topic-input", ...STUDY_RESULT_FIELDS);
     root.querySelector("#sr-save").onclick = async (e) => {
       const name = root.querySelector("#st-topic-input").value.trim();
       if (!name) { toast("Укажи тему"); return; }
       e.target.disabled = true;
+      const clear = draftSubmitted(...fields);
       try {
         const opened = await studyApi({ action: "open", topic: name });
         const r = await studyApi({ action: "record", topic: opened.title, revision: opened.revision, ...readFinish(root) });
-        notify("success"); recordToast(r); closeSheet(); load(state.tab);
+        await saveTransfer(root, opened.title);
+        clear(); notify("success"); recordToast(r); closeSheet(); load(state.tab);
       } catch (err) { e.target.disabled = false; toast(err.message); }
     };
   });
@@ -820,6 +1032,7 @@ async function planReview(title, button) {
 function openTopic(title) {
   const t = (state.data?.study_topics || []).find((x) => x.title === title);
   if (!t) return;
+  if (t.course_configured && t.course_stage !== "done") return openStudyCourse(t.title);
   const today = state.data.date;
   const review = t.review === "due" ? "Пора повторить" : t.review === "planned" ? "Повтор " + relDay(t.review_due, today) + ` (${t.review_due})`
     : t.review === "mastered" ? "Закреплено — повторять не нужно" : "";
@@ -832,7 +1045,7 @@ function openTopic(title) {
       ${t.review !== "mastered" && !t.review_task ? `<button class="pill${t.review === "due" ? " primary" : ""}" id="tp-plan">Повтор в план · 20 мин</button>` : ""}
       ${t.review_task ? `<span class="chip green">повтор в плане</span>` : ""}
       <button class="pill" id="tp-record">Записать итог</button>
-      <button class="pill" id="tp-help">Разобрать</button>
+      <button class="pill" id="tp-help">Практикум</button>
       <button class="pill" id="tp-note">📝 Конспект</button></div>
   </div>`, (root) => {
     const plan = root.querySelector("#tp-plan");
@@ -847,6 +1060,329 @@ function openTopic(title) {
       } catch (err) { toast(err.message); }
     };
   });
+}
+
+/* --- Мышление (D69): практики руками, привычки по одной, «сам → пауза → вернись», перерыв после фокуса ---
+ * Решает код (arvix/thinking.py): что предложить сегодня, держится ли привычка, когда вернуться. Здесь — только экран. */
+const THINK_ICON = { transfer: "↗", explain: "🗣", cycle: "⏸", dump: "🗑", hypothesis: "🔬", thinker: "🏛" };
+const RESULT_RU = { yes: "Сбылось", no: "Не сбылось", unknown: "Непонятно" };
+const thinkKind = (key) => (state.data?.practice?.kinds || []).find((k) => k.key === key) || { fields: [], title: key };
+const clock = (iso) => String(iso || "").slice(11, 16);
+const ddmm = (iso) => iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : "";
+
+async function thinkApi(body) {
+  const r = await api("thinking", { json: body });
+  if (state.data) { state.data.practice = r; state.data.break = r.break; }
+  return r;
+}
+
+function practiceState(e) {
+  if (e.kind === "cycle" && e.pause_until && !e.answers.second) {
+    return new Date(e.pause_until).getTime() > Date.now() ? `пауза до ${clock(e.pause_until)}` : "пора вернуться";
+  }
+  if (e.filled && (e.kind === "hypothesis" || e.kind === "thinker")) return e.due ? "пора проверить" : "ждёт проверки";
+  return e.answers && Object.values(e.answers).some(Boolean) ? "начата" : "не начата";
+}
+
+function practiceLine(e) {  // строка в списке: условие или первая своя мысль — и где практика сейчас
+  const what = plainText(e.prompt || Object.values(e.answers || {}).find(Boolean) || "");
+  return (what ? (what.length > 90 ? what.slice(0, 88) + "…" : what) + " · " : "") + practiceState(e);
+}
+
+function thinkOfferHtml(item, n, compact = false) {
+  const act = item.type === "habit"
+    ? `<button class="pill primary" data-think-habit="${esc(item.kind)}" data-status="active">Беру</button><button class="pill" data-think-habit="${esc(item.kind)}" data-status="later">Позже</button>`
+    : item.type === "check" ? `<button class="pill primary" data-think-open="${esc(item.id)}">Проверить</button>`
+    : `<button class="pill primary" data-think-offer="${n}">${compact ? "Сделать" : "Сделать · " + thinkKind(item.kind).minutes + " мин"}</button>`;
+  return `<div class="think-offer"><p>${richInline(item.text)}</p><div class="pills">${act}</div></div>`;
+}
+
+function thinkCardHtml(p) {
+  if (!p) return "";
+  const open = [...(p.due || []), ...(p.open || []).filter((e) => !(p.due || []).some((d) => d.id === e.id))];
+  const habits = (p.habits || []).filter((h) => h.active);
+  return `<section class="card think-card">
+    <div class="think-head"><h3>Мышление</h3><button class="link small" id="think-how">Как это работает</button></div>
+    ${(p.offer || []).length ? `<div class="muted small">Arvix предлагает сегодня</div>${p.offer.map((x, n) => thinkOfferHtml(x, n)).join("")}` : ""}
+    ${open.length ? `<div class="think-open">${open.map((e) => `<button class="study-row" data-think-open="${esc(e.id)}">
+        <span class="think-ic" aria-hidden="true">${THINK_ICON[e.kind] || "•"}</span>
+        <span class="grow"><strong>${esc(e.title)}${e.topic ? " · " + esc(e.topic) : ""}</strong>
+          <span class="muted small">${esc(practiceLine(e))}</span></span>
+        <span class="study-go" aria-hidden="true">›</span></button>`).join("")}</div>` : ""}
+    ${habits.length ? `<div class="think-habits">${habits.map((h) => `<span class="chip ${h.holds ? "green" : ""}" title="${esc(h.cue)}">${esc(h.title)} · ${h.days} из 7 дн${h.holds ? " · держится" : ""}</span>`).join("")}</div>` : ""}
+    ${p.calibration_text ? `<p class="muted small">Прогнозы: ${esc(p.calibration_text)}</p>` : ""}
+    <div class="think-acts">${(p.kinds || []).map((k) => `<button class="think-act" data-think-kind="${k.key}"><b>${THINK_ICON[k.key]} ${esc(k.title)}</b><span>${k.minutes} мин</span></button>`).join("")}</div>
+    <div class="think-foot">
+      <button class="link small" data-think-thinker="${esc(p.thinker.id)}">🏛 Мыслитель недели: ${esc(p.thinker.name)} — ${esc(p.thinker.principle)}</button>
+      ${p.method_note ? `<button class="link small" id="think-method">Мой метод ↗</button>` : ""}
+      ${(p.recent || []).length ? `<button class="link small" id="think-recent">Сделано · ${p.recent.length}</button>` : ""}
+    </div></section>`;
+}
+
+function bindThink(root, rerender) {
+  const p = state.data?.practice;
+  if (!p) return;
+  const run = async (button, body, done) => {
+    if (button) button.disabled = true;
+    try { const r = await thinkApi(body); notify("success"); done ? done(r) : rerender(); }
+    catch (err) { if (button) button.disabled = false; notify("error"); toast(err.message); }
+  };
+  root.querySelectorAll("[data-think-offer]").forEach((b) => { b.onclick = () => {
+    haptic();
+    const item = p.offer[+b.dataset.thinkOffer];
+    run(b, { op: "start", kind: item.kind, topic: item.topic || "", thinker: item.thinker || null, prompt: plainText(item.text) },
+      (r) => { rerender(); openPractice(r.started, rerender); });
+  }; });
+  root.querySelectorAll("[data-think-habit]").forEach((b) => { b.onclick = () => {
+    haptic();
+    run(b, { op: "habit", kind: b.dataset.thinkHabit, status: b.dataset.status }, () => {
+      toast(b.dataset.status === "active" ? "Привычка взята — Arvix будет звать по поводу" : "Ок, предложу позже"); rerender();
+    });
+  }; });
+  root.querySelectorAll("[data-think-open]").forEach((b) => { b.onclick = () => { haptic(); openPractice(b.dataset.thinkOpen, rerender); }; });
+  root.querySelectorAll("[data-think-kind]").forEach((b) => { b.onclick = () => { haptic(); startPractice(b.dataset.thinkKind, {}, rerender); }; });
+  root.querySelectorAll("[data-think-thinker]").forEach((b) => { b.onclick = () => { haptic(); openThinker(b.dataset.thinkThinker, rerender); }; });
+  const how = root.querySelector("#think-how"); if (how) how.onclick = () => openThinkHow(rerender);
+  const method = root.querySelector("#think-method"); if (method) method.onclick = () => openNoteFromToday(p.method_note);
+  const recent = root.querySelector("#think-recent"); if (recent) recent.onclick = () => openThinkRecent();
+}
+
+/* Новая практика: тема и вопрос — по желанию. Мыслитель — свой экран с эпизодом и источником. */
+function startPractice(kind, { topic = "", prompt = "" } = {}, rerender = () => {}) {
+  if (kind === "thinker") return openThinker(state.data?.practice?.thinker?.id, rerender);
+  const k = thinkKind(kind);
+  const ask = kind === "cycle" ? "Задача" : kind === "hypothesis" || kind === "dump" ? "" : "Тема";
+  if (!ask) return thinkApi({ op: "start", kind, topic, prompt }).then((r) => { rerender(); openPractice(r.started, rerender); }).catch((err) => toast(err.message));
+  openSheet(`<form class="think-sheet" id="th-new"><h2>${THINK_ICON[kind]} ${esc(k.title)}</h2><p>${esc(k.lead)}</p>
+    <div class="field"><label for="th-what">${ask}</label>
+      ${kind === "cycle" ? `<textarea id="th-what" rows="3" maxlength="700" required placeholder="Условие или где застрял: «№18, найти угол»">${esc(prompt)}</textarea>`
+        : `<input id="th-what" maxlength="160" list="known-study-topics" value="${esc(topic)}" placeholder="Например: Физика: закон Ома">
+           <datalist id="known-study-topics">${(state.data?.study_topics || []).map((t) => `<option value="${esc(t.title)}"></option>`).join("")}</datalist>`}</div>
+    <button class="btn primary">Начать</button></form>`, (root) => {
+    const [field] = bindDrafts(root, ["think-new", kind], "#th-what");
+    root.querySelector("#th-new").onsubmit = async (e) => {
+      e.preventDefault();
+      const value = field.value.trim();
+      if (kind === "cycle" && value.split(/\s+/).length < 2) { toast("Опиши задачу хотя бы парой слов"); return; }
+      const clear = draftSubmitted(field);
+      try {
+        const r = await thinkApi({ op: "start", kind, topic: kind === "cycle" ? topic : value, prompt: kind === "cycle" ? value : prompt });
+        clear(); rerender(); openPractice(r.started, rerender);
+      } catch (err) { toast(err.message); }
+    };
+  });
+}
+
+function findPractice(id) {
+  const p = state.data?.practice || {};
+  return [...(p.due || []), ...(p.open || []), ...(p.recent || [])].find((e) => e.id === id);
+}
+
+function practiceFieldHtml(f, value) {
+  const label = `<label for="th-f-${f.key}">${esc(f.label)}${f.required ? "" : ' <span class="muted small">— по желанию</span>'}</label>`;
+  if (f.type === "percent") return `<div class="field">${label}<input id="th-f-${f.key}" data-field="${f.key}" type="number" inputmode="numeric" min="1" max="99" value="${esc(value)}" placeholder="70"></div>`;
+  if (f.type === "date") return `<div class="field">${label}<input id="th-f-${f.key}" data-field="${f.key}" type="date" min="${esc(state.data?.date || "")}" value="${esc(value)}"></div>`;
+  return `<div class="field">${label}<textarea id="th-f-${f.key}" data-field="${f.key}" rows="${f.key === "dump" ? 6 : 3}" maxlength="3000" placeholder="${esc(f.hint)}">${esc(value)}</textarea></div>`;
+}
+
+/* Экран практики. Цикл идёт в три шага: первая мысль → пауза (таймер, без ленты) → второй ход. Остальное — одна форма. */
+function openPractice(id, rerender = () => {}) {
+  const e = findPractice(id);
+  if (!e) { toast("Практика не найдена — обнови экран"); return; }
+  const k = thinkKind(e.kind);
+  let timer;
+  const t = e.thinker_view;
+  const pausing = e.kind === "cycle" && e.pause_until && !e.answers.second && new Date(e.pause_until).getTime() > Date.now();
+  const stage = e.closed_day ? "done" : e.kind !== "cycle" ? (e.filled && (e.kind === "hypothesis" || e.kind === "thinker") ? "check" : "form")
+    : !e.answers.first ? "first" : pausing ? "pause" : !e.answers.second && !e.pause_until ? "pause-pick" : "second";
+  const fields = k.fields.filter((f) => stage === "first" ? !f.second : stage === "second" ? f.second : true);
+  const dueDay = e.kind === "hypothesis" ? e.answers.check : e.filled_day ? new Date(new Date(e.filled_day).getTime() + 7 * 864e5).toISOString().slice(0, 10) : "";
+  const due = Boolean(e.due || (dueDay && dueDay <= (state.data?.date || "")));
+  const resultButtons = `<div class="pills">${Object.entries(RESULT_RU).map(([r, label]) => `<button class="pill${r === "yes" ? " primary" : ""}" data-result="${r}">${label}</button>`).join("")}</div>`;
+  const resultForm = `<div class="field"><label for="th-result">${esc(k.check || "Что вышло?")}</label><textarea id="th-result" rows="3" maxlength="2000" placeholder="Что вышло и оставить ли приём"></textarea></div>
+        <button class="btn primary" data-th="result">Записать итог</button>`;
+  const body = stage === "done" ? `<section class="card"><p><b>Записано${e.result ? " · " + esc(RESULT_RU[e.result] || e.result) : ""}.</b></p>
+        ${k.fields.filter((f) => e.answers[f.key]).map((f) => `<p><b>${esc(f.label)}:</b> ${esc(e.answers[f.key])}${f.type === "percent" ? " %" : ""}</p>`).join("")}
+        ${e.note_path ? `<button class="link small" id="th-note">Открыть в заметках ↗</button>` : ""}</section>`
+    : stage === "pause-pick" ? `<p class="think-quote">Первая мысль: «${esc(e.answers.first)}»</p>
+        <p>Теперь пауза — ты вернёшься к этой же задаче со свежей головой. Встань, вода, окно или лёгкое дело руками. Без ленты и без новой информации.</p>
+        <div class="pills">${(state.data?.practice?.pauses || [5, 10, 20]).map((m) => `<button class="pill${m === 10 ? " primary" : ""}" data-pause="${m}">Пауза ${m} мин</button>`).join("")}</div>
+        <button class="link small" data-th="back">Вернуться без паузы →</button>`
+    : stage === "pause" ? `<div class="think-pause"><div class="think-ring" id="th-left">--:--</div>
+        <p>Пауза. Встань, вода, окно. Голова дорабатывает задачу сама — не мешай ей лентой.</p>
+        <p class="muted small">Напомню в Telegram, когда пора вернуться.</p></div>
+        <button class="link small" data-th="back">Вернуться раньше →</button>`
+    : stage === "check" && e.kind === "hypothesis" ? `<p class="think-quote">«${esc(e.answers.claim)}» · уверенность ${esc(e.answers.confidence)} %</p>
+        <p><b>Опровергло бы:</b> ${esc(e.answers.counter)}</p>
+        ${due ? `<p><b>Срок проверки пришёл. Сбылось?</b></p>${resultButtons}` : `<p class="muted small">Проверка ${ddmm(e.answers.check)} — Arvix спросит сам.</p>
+        <details><summary>Узнал раньше?</summary>${resultButtons}</details>`}`
+    : stage === "check" ? `<p><b>Опыт:</b> ${esc(e.answers.experiment)}</p>
+        ${due ? resultForm : `<p class="muted small">Опыт идёт до ${ddmm(dueDay)} — потом Arvix спросит, что вышло.</p><details><summary>Закончил раньше?</summary>${resultForm}</details>`}`
+    : `${stage === "second" ? `<p class="think-quote">Первая мысль: «${esc(e.answers.first)}»</p>` : ""}
+        ${fields.map((f) => practiceFieldHtml(f, e.answers[f.key] || "")).join("")}
+        <button class="btn primary" data-th="save">${stage === "first" ? "Записать и сделать паузу" : e.kind === "hypothesis" ? "Записать гипотезу" : e.kind === "thinker" ? "Начать опыт на неделю" : "Записать"}</button>`;
+  openSheet(`<div class="think-sheet" data-practice="${esc(e.id)}">
+    <h2>${THINK_ICON[e.kind]} ${esc(k.title)}${e.topic && e.kind !== "thinker" ? ` · <span class="muted">${esc(e.topic)}</span>` : ""}</h2>
+    ${e.prompt ? `<p class="think-prompt">${richInline(e.prompt)}</p>` : `<p>${esc(k.lead)}</p>`}
+    ${t ? `<section class="card think-thinker"><b>${esc(t.name)}</b> <span class="muted small">${esc(t.years)}</span><p>${esc(t.episode)}</p>
+      <p class="muted small">Источник: ${esc(t.source)} · пример опыта: ${esc(t.experiment)}</p></section>` : ""}
+    ${body}
+    <details class="muted small"><summary>Почему это работает</summary><p>${esc(k.why)}</p></details>
+    <div class="pills">${stage !== "done" ? `<button class="pill" data-th="chat">Обсудить с Arvix</button><button class="pill danger" data-th="drop">Бросить</button>` : ""}
+      <button class="pill" data-th="close">Закрыть</button></div></div>`, (root) => {
+    const inputs = [...root.querySelectorAll("[data-field]")];
+    bindDrafts(root, ["think", e.id, stage], ...inputs.map((el) => "#" + el.id));
+    const reopen = () => { rerender(); if (!$("#sheet").classList.contains("hidden")) openPractice(e.id, rerender); };
+    const send = async (button, payload, after = reopen) => {
+      button.disabled = true;
+      try { await thinkApi(payload); notify("success"); after(); }
+      catch (err) { button.disabled = false; notify("error"); toast(err.message); }
+    };
+    root.querySelectorAll("[data-pause]").forEach((b) => { b.onclick = () => send(b, { op: "pause", id: e.id, minutes: +b.dataset.pause }); });
+    root.querySelectorAll("[data-result]").forEach((b) => { b.onclick = () => send(b, { op: "close", id: e.id, result: b.dataset.result }, () => {
+      const p = state.data.practice; toast("Записал" + (p.calibration_text ? " · " + p.calibration_text : "")); closeSheet(); rerender();
+    }); });
+    if (stage === "pause") {
+      const tick = () => {
+        const left = Math.max(0, new Date(e.pause_until).getTime() - Date.now()), el = root.querySelector("#th-left");
+        if (!el || !el.isConnected) return clearInterval(timer);
+        el.textContent = `${String(Math.floor(left / 60000)).padStart(2, "0")}:${String(Math.floor(left % 60000 / 1000)).padStart(2, "0")}`;
+        if (!left) { clearInterval(timer); notify("success"); openPractice(e.id, rerender); }
+      };
+      tick(); timer = setInterval(tick, 1000);
+    }
+    const note = root.querySelector("#th-note"); if (note) note.onclick = () => openNoteFromToday(e.note_path);
+    root.querySelectorAll("[data-th]").forEach((b) => { b.onclick = async () => {
+      haptic();
+      const op = b.dataset.th;
+      if (op === "close") { clearInterval(timer); closeSheet(); return; }
+      if (op === "back") { clearInterval(timer); return openPracticeSecond(e.id, rerender); }
+      if (op === "chat") {
+        const said = k.fields.filter((f) => e.answers[f.key]).map((f) => `${f.label}: ${e.answers[f.key]}`).join("\n");
+        state.chatDraft = `Практика «${k.title}»${e.topic ? " · " + e.topic : ""}${e.prompt ? "\n" + plainText(e.prompt) : ""}${said ? "\n" + said : ""}\n— `;
+        clearInterval(timer); closeSheet(); setTab("chat"); return;
+      }
+      if (op === "drop") {
+        if (!confirm("Бросить практику? Записанное останется в журнале.")) return;
+        return send(b, { op: "close", id: e.id, outcome: "dropped" }, () => { closeSheet(); rerender(); });
+      }
+      if (op === "result") {
+        const field = root.querySelector("#th-result"), clear = draftSubmitted(field);
+        return send(b, { op: "close", id: e.id, result: field.value.trim() }, () => { clear(); toast("Итог опыта записан"); closeSheet(); rerender(); });
+      }
+      if (op === "save") {
+        const answers = Object.fromEntries(inputs.map((el) => [el.dataset.field, el.value.trim()]));
+        const missing = fields.find((f) => f.required && !answers[f.key]);
+        if (missing) { toast(`Заполни: «${missing.label}»`); return; }
+        const clear = draftSubmitted(...inputs);
+        return send(b, { op: "answers", id: e.id, answers, finish: true }, () => {
+          clear();
+          const now = findPractice(e.id);
+          if (now && now.closed_day) { toast("Записал" + (now.note_path ? " в журнал мышления" : "")); closeSheet(); rerender(); }
+          else reopen();
+        });
+      }
+    }; });
+  });
+}
+
+/* «Вернуться раньше»: паузы не было или она не кончилась — второй ход всё равно можно записать. */
+function openPracticeSecond(id, rerender) {
+  const e = findPractice(id);
+  if (!e) return;
+  e.pause_until = e.pause_until && new Date(e.pause_until).getTime() <= Date.now() ? e.pause_until : new Date(Date.now() - 1000).toISOString();
+  openPractice(id, rerender);
+}
+
+function openThinker(id, rerender = () => {}) {
+  const p = state.data?.practice || {};
+  const list = p.thinkers || [];
+  const t = list.find((x) => x.id === id) || p.thinker;
+  if (!t) return;
+  openSheet(`<div class="think-sheet"><h2>🏛 ${esc(t.name)} <span class="muted small">${esc(t.years)}</span></h2>
+    <p>${esc(t.episode)}</p><p class="muted small">Источник: ${esc(t.source)}</p>
+    <section class="card"><p><b>Приём:</b> ${esc(t.principle)}</p><p class="muted small">Тренирует: ${esc(t.trains)} · пример опыта: ${esc(t.experiment)}</p></section>
+    <p class="muted small">Не биография, а приём: своими словами → где он в твоей жизни → опыт на 7 дней. Через неделю Arvix спросит, что вышло.</p>
+    <button class="btn primary" id="th-take">Взять опыт на неделю</button>
+    <details><summary>Другие мыслители · ${list.length}</summary>${list.map((x) => `<button class="study-row" data-other="${esc(x.id)}"><span class="grow"><strong>${esc(x.name)}</strong><span class="muted small">${esc(x.principle)}</span></span></button>`).join("")}</details>
+    <button class="pill" id="th-close">Закрыть</button></div>`, (root) => {
+    root.querySelector("#th-close").onclick = closeSheet;
+    root.querySelectorAll("[data-other]").forEach((b) => { b.onclick = () => openThinker(b.dataset.other, rerender); });
+    root.querySelector("#th-take").onclick = async (ev) => {
+      ev.target.disabled = true;
+      try { const r = await thinkApi({ op: "start", kind: "thinker", thinker: t.id, topic: t.name }); rerender(); openPractice(r.started, rerender); }
+      catch (err) { ev.target.disabled = false; toast(err.message); }
+    };
+  });
+}
+
+function openThinkHow(rerender) {
+  const p = state.data?.practice || {};
+  openSheet(`<div class="think-sheet"><h2>Как это работает</h2>
+    <p>Arvix учит думать не лекциями, а ходами, которые ты делаешь сам: 2–25 минут, по поводу из твоего дня. Всё доступно сразу —
+    кнопками. Сам Arvix зовёт к одной привычке за раз и предлагает следующую, только когда прошлая держится (столько-то дней из 7).
+    Ни очков, ни уровней — только что сделано.</p>
+    ${(p.habits || []).map((h) => { const k = thinkKind(h.key); return `<section class="card"><b>${THINK_ICON[h.key]} ${esc(h.title)}</b> <span class="muted small">· ${esc(h.cue)} · держится от ${h.target} дн из 7</span>
+      <p class="small">${esc(k.lead)}</p><details class="small muted"><summary>Почему работает</summary><p>${esc(k.why)}</p></details>
+      <div class="pills">${h.active ? `<span class="chip ${h.holds ? "green" : ""}">${h.days} из 7 дн${h.holds ? " · держится" : ""}</span><button class="pill" data-hb="${h.key}" data-st="paused">Пауза</button>`
+        : `<button class="pill" data-hb="${h.key}" data-st="active">Взять привычку</button>`}</div></section>`; }).join("")}
+    <section class="card"><b>Мой метод</b><p class="small">Правила, которые ты принял. Ретро раз в неделю может предложить одно новое — только с доказательством из журнала; решаешь ты.</p>
+      ${(p.rules || []).map((r) => `<div class="think-rule"><span>${esc(r.text)}${r.status === "proposed" ? ' <span class="chip yellow">предложено</span>' : ""}</span>
+        ${r.status === "proposed" ? `<button class="pill" data-rule="${r.id}" data-st="active">Берём</button><button class="pill" data-rule="${r.id}" data-st="rejected">Нет</button>`
+          : `<button class="link small" data-rule="${r.id}" data-st="retired">Убрать</button>`}</div>`).join("") || '<p class="muted small">Пока нет правил.</p>'}
+      <div class="field"><input id="th-rule" maxlength="300" placeholder="Своё правило: «трудное — сначала 15 минут сам»"></div>
+      <button class="pill" id="th-rule-add">Добавить правило</button></section>
+    <button class="pill" id="th-close">Закрыть</button></div>`, (root) => {
+    const again = () => { rerender(); openThinkHow(rerender); };
+    const send = async (b, body) => { b.disabled = true; try { await thinkApi(body); notify("success"); again(); } catch (err) { b.disabled = false; toast(err.message); } };
+    root.querySelector("#th-close").onclick = closeSheet;
+    root.querySelectorAll("[data-hb]").forEach((b) => { b.onclick = () => send(b, { op: "habit", kind: b.dataset.hb, status: b.dataset.st }); });
+    root.querySelectorAll("[data-rule]").forEach((b) => { b.onclick = () => send(b, { op: "rule", id: b.dataset.rule, status: b.dataset.st }); });
+    const [field] = bindDrafts(root, ["think-rule"], "#th-rule");
+    root.querySelector("#th-rule-add").onclick = (ev) => { const v = field.value.trim(); if (!v) return toast("Напиши правило"); draftSubmitted(field)(); send(ev.target, { op: "rule_add", text: v }); };
+  });
+}
+
+function openThinkRecent() {
+  const p = state.data?.practice || {};
+  openSheet(`<div class="think-sheet"><h2>Сделано</h2>${(p.recent || []).map((e) => `<section class="card"><p class="muted small">${ddmm(e.closed_day)} · ${esc(e.title)}${e.topic ? " · " + esc(e.topic) : ""}</p>
+    ${Object.entries(e.answers).filter(([, v]) => v).map(([key, v]) => `<p><b>${esc((thinkKind(e.kind).fields.find((f) => f.key === key) || {}).label || key)}:</b> ${esc(v)}</p>`).join("")}
+    ${e.result ? `<p><b>Итог:</b> ${esc(RESULT_RU[e.result] || e.result)}</p>` : ""}</section>`).join("")}
+    <button class="pill" id="th-close">Закрыть</button></div>`, (root) => { root.querySelector("#th-close").onclick = closeSheet; });
+}
+
+/* «Сегодня»: перерыв после фокуса и одна практика дня — коротко, полный блок — во вкладке «Обучение». */
+let breakTimer;
+function todayThinkHtml(d) {
+  let html = "";
+  const b = d.break;
+  if (b && new Date(b.until).getTime() > Date.now() - 60000) {
+    html += `<div class="card think-break" id="think-break" data-until="${esc(b.until)}"><div><b>Перерыв · <span id="break-left">${b.minutes}:00</span></b>
+      <div class="muted small">После ${hm(b.worked)} над «${esc(b.title)}». Встань, вода, окно — без ленты. Вернуться ${clock(b.until)}.</div></div>
+      <button class="pill" id="break-skip">Пропустить</button></div>`;
+  }
+  const p = d.practice;
+  const back = p && (p.open || []).find((e) => (p.returns || []).includes(e.id));
+  if (back) html += `<button class="card think-mini" data-think-open="${esc(back.id)}"><span class="muted small">⏸ Пауза кончилась</span><strong>Вернись к «${esc(back.prompt || back.topic)}»</strong></button>`;
+  else if (p && (p.offer || []).length) html += `<div class="card think-mini"><span class="muted small">🧠 Мышление</span>${thinkOfferHtml(p.offer[0], 0, true)}</div>`;
+  return html;
+}
+
+function bindTodayThink(root) {
+  clearInterval(breakTimer);
+  const card = root.querySelector("#think-break");
+  if (card) {
+    const until = new Date(card.dataset.until).getTime();
+    const step = () => {
+      const left = Math.max(0, until - Date.now()), el = root.querySelector("#break-left");
+      if (!el || !el.isConnected) return clearInterval(breakTimer);
+      el.textContent = `${Math.floor(left / 60000)}:${String(Math.floor(left % 60000 / 1000)).padStart(2, "0")}`;
+      if (!left) { clearInterval(breakTimer); notify("success"); el.textContent = "пора вернуться"; }
+    };
+    step(); breakTimer = setInterval(step, 1000);
+    root.querySelector("#break-skip").onclick = async () => { try { await thinkApi({ op: "break_end" }); load("today"); } catch (err) { toast(err.message); } };
+  }
+  bindThink(root, () => load(state.tab));
 }
 
 let focusTimer;
@@ -931,16 +1467,17 @@ function openAddSheet() {
     <p class="muted small">Без времени — оставь поле пустым, Arvix не станет напоминать. Можно и словами в чате: «добавь физику на завтра в 18:00».</p>`,
   (root) => {
     bindSeg(root, form);
+    const fields = bindDrafts(root, ["new-task"], "#f-title", "#f-start");
     setTimeout(() => $("#f-title").focus(), 50);
     $("#f-save").onclick = async () => {
-      const title = $("#f-title").value.trim();
+      const title = $("#f-title").value.trim(), clear = draftSubmitted(...fields);
       if (!title) { toast("Напиши, что сделать"); return; }
       const today = new Date(); if (form.day === "tomorrow") today.setDate(today.getDate() + 1);
       const iso = today.toLocaleDateString("sv-SE");
       try {
         const r = await api("tasks", { json: { title, start: $("#f-start").value || null, duration_min: +form.duration_min, sphere: form.sphere,
           importance: +form.importance, deep_work: form.deep_work === "1", date: iso } });
-        notify("success"); closeSheet();
+        clear(); notify("success"); closeSheet();
         toast("+ " + r.task.title + (r.warnings && r.warnings.length ? "\n⚠️ " + r.warnings.join("\n⚠️ ") : ""));
         load("today");
       } catch (err) { toast(err.message); }
@@ -992,10 +1529,12 @@ function openPartSheet(t) {
     <div class="field"><textarea id="p-report" rows="3" placeholder="Что именно сделано"></textarea></div>
     <button class="btn primary" id="p-save">Записать</button>`, (root) => {
     bindSeg(root, form);
+    const [field] = bindDrafts(root, ["partial-report", t.id], "#p-report");
     $("#p-save").onclick = async () => {
+      const clear = draftSubmitted(field);
       try {
-        const r = await api(`tasks/${t.id}/done`, { json: { pct: +form.pct, report: $("#p-report").value.trim() || null } });
-        notify("success"); closeSheet(); toast(`✓ ${form.pct}% — записал`); load("today");
+        const r = await api(`tasks/${t.id}/done`, { json: { pct: +form.pct, report: field.value.trim() || null } });
+        clear(); notify("success"); closeSheet(); toast(`✓ ${form.pct}% — записал`); load("today");
       } catch (err) { toast(err.message); }
     };
   });
@@ -1009,7 +1548,8 @@ function openReportSheet(t, after = null) {
     <div class="field"><textarea id="r-report" rows="4" placeholder="Что сделано: цифры, темы, результат"></textarea></div>
     <div class="field"><div class="r-photos" id="r-photos"></div>
       <label class="btn r-add">${icon("clip")} Фото<input id="r-file" type="file" accept="image/*" multiple hidden></label></div>
-    <button class="btn primary" id="r-save">Сделано</button>`, () => {
+    <button class="btn primary" id="r-save">Сделано</button>`, (root) => {
+    const [field] = bindDrafts(root, ["task-report", t.id], "#r-report");
     setTimeout(() => $("#r-report").focus(), 50);
     const draw = () => {
       $("#r-photos").innerHTML = photos.map((p, i) => `<div class="r-photo"><img src="${p.url}" alt=""><button type="button" data-i="${i}" aria-label="Убрать фото">${icon("x")}</button></div>`).join("");
@@ -1027,11 +1567,11 @@ function openReportSheet(t, after = null) {
       }
     };
     $("#r-save").onclick = async () => {
-      const report = $("#r-report").value.trim();
+      const report = field.value.trim(), clear = draftSubmitted(field);
       if (!report && !photos.length) { toast("Пара слов или фото"); return; }
       try {
         await api(`tasks/${t.id}/done`, { json: { report: report || null, photos: photos.map((p) => p.path) } });
-        notify("success"); closeSheet(); toast(photos.length ? `✓ Записал, фото: ${photos.length}` : "✓ Записал");
+        clear(); notify("success"); closeSheet(); toast(photos.length ? `✓ Записал, фото: ${photos.length}` : "✓ Записал");
         if (after) after(); else load("today");
       } catch (err) { toast(err.message); }
     };
@@ -1042,7 +1582,7 @@ function openReportSheet(t, after = null) {
 /* Как в Telegram (D52): ответ на сообщение — свайп влево по пузырю, двойной клик или меню (долгое нажатие,
  * правый клик); цитата в пузыре ведёт к оригиналу; лента не прыгает вниз, пока читаешь старое — для этого ↓.
  * Arvix тоже отвечает цитатой, когда без неё непонятно, на что ответ, — это решает сервер. */
-const chatUI = { reply: null, stick: true, unread: 0, lastId: 0 };
+const chatUI = { reply: null, stick: true, unread: 0, lastId: 0, sending: false };
 const WHO = { me: "Ты", arvix: "Arvix" };
 const nearBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 160;
 const hhmm = (d) => d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
@@ -1099,10 +1639,12 @@ function renderChat(opts = {}) {
       <button class="round send" id="send" aria-label="Голосовое сообщение" data-mode="mic">${icon("mic")}</button>
       <button class="to-bottom hidden" id="to-bottom" aria-label="Вниз, к новым">${icon("chevronDown")}<b id="to-bottom-n"></b></button>`;
     document.body.appendChild(c);
-    const ta = $("#msg");
-    ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = Math.min(140, ta.scrollHeight) + "px"; composerMode(); });
+    const [ta] = bindDrafts(c, ["chat"], "#msg");
+    ta.addEventListener("input", resizeComposer);
+    ta.addEventListener("input", () => chatDraftChanged());
+    resizeComposer();
     ta.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey && !("ontouchstart" in window)) { e.preventDefault(); sendMessage(); }
+      if (e.key === "Enter" && !e.isComposing && !e.shiftKey && !("ontouchstart" in window)) { e.preventDefault(); sendMessage(); }
       else if (e.key === "Escape" && chatUI.reply) { e.preventDefault(); e.stopPropagation(); setReply(null); }
       else if (e.key === "ArrowUp" && (e.ctrlKey || e.metaKey) && !ta.value) {  // Ctrl+↑ — ответить на последнее Arvix
         const last = [...state.messages].reverse().find((m) => m.who === "arvix" && m.id);
@@ -1116,9 +1658,13 @@ function renderChat(opts = {}) {
   }
   drawReplyBar();
   if (state.chatDraft) {  // «Спросить Arvix» из заметки: начало вопроса уже в поле
-    const ta = $("#msg"); ta.value = state.chatDraft; state.chatDraft = "";
-    ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); composerMode();
+    const ta = $("#msg");
+    ta.value = ta.value ? ta.value + "\n\n" + state.chatDraft : state.chatDraft;
+    state.chatDraft = "";
+    ta.dispatchEvent(new Event("input"));
+    ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
   }
+  applyServerDraft();
   view.querySelectorAll("[data-btn]").forEach((b) => b.addEventListener("click", async () => {
     haptic(); b.disabled = true;
     try { await api("button", { json: { data: b.dataset.btn } }); state.thinking = "думаю"; renderChat({ bottom: true }); } catch (err) { toast(err.message); }
@@ -1351,10 +1897,46 @@ function plainText(text) {
 }
 /* rich:end */
 
+/* Черновик чата — как в Telegram: на устройстве сразу при наборе (bindDrafts) и на сервере через секунду тишины,
+ * при уходе из чата, сворачивании и закрытии. Открыл на другом устройстве или WebView стёр память — текст вернётся
+ * с сервера. Побеждает последняя правка (at — время на устройстве); печатаешь прямо сейчас — твой текст не трогаем. */
+const CHAT_DRAFT_KEY = "arvix_form:" + JSON.stringify(["chat", "msg"]);
+const CHAT_DRAFT_AT = "arvix_form_at:chat";
+const chatSync = { timer: 0, pushed: 0 };
+const chatDraftAt = () => +(formDraftGet(CHAT_DRAFT_AT) || 0);
+function chatDraftChanged(now = false) { formDraftSet(CHAT_DRAFT_AT, String(Date.now())); queueChatDraft(now); }
+function queueChatDraft(now = false) {
+  clearTimeout(chatSync.timer);
+  if (now) pushChatDraft(true);
+  else chatSync.timer = setTimeout(() => pushChatDraft(false), 1000);
+}
+function pushChatDraft(keepalive) {
+  const at = chatDraftAt();
+  if (!at || at === chatSync.pushed || (!token() && !TG)) return;
+  const ta = $("#msg"), text = ta ? ta.value : (formDraftGet(CHAT_DRAFT_KEY) || "");
+  chatSync.pushed = at;
+  fetch("/api/draft", { method: "POST", keepalive, headers: { ...authHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify({ text: text.slice(0, 16000), at }) })
+    .then((res) => { if (!res.ok) chatSync.pushed = 0; }).catch(() => { chatSync.pushed = 0; });
+}
+function applyServerDraft() {
+  const ta = $("#msg"), d = state.chatServerDraft;
+  if (!ta || !d || !(+d.at > chatDraftAt())) return;
+  if (document.activeElement === ta && ta.value.trim() && ta.value !== d.text) return;  // печатает сейчас — его текст важнее
+  ta.value = d.text || "";
+  formDraftSet(CHAT_DRAFT_KEY, d.text ? d.text : null);
+  formDraftSet(CHAT_DRAFT_AT, String(d.at));
+  chatSync.pushed = +d.at;
+  resizeComposer();
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") queueChatDraft(true); });
+window.addEventListener("pagehide", () => queueChatDraft(true));
+
 /* Как в Telegram: пустое поле — микрофон, есть текст — «отправить», идёт запись — стоп. */
 function composerMode() {
   const b = $("#send"), ta = $("#msg"); if (!b || !ta) return;
-  const recording = recorder && recorder.state === "recording";
+  b.disabled = chatUI.sending;
+  const recording = recorder?.state === "recording";
   const mode = recording ? "rec" : ta.value.trim() ? "send" : "mic";
   if (b.dataset.mode === mode) return;
   b.dataset.mode = mode;
@@ -1363,15 +1945,30 @@ function composerMode() {
   b.setAttribute("aria-label", { rec: "Остановить запись", send: "Отправить", mic: "Голосовое сообщение" }[mode]);
 }
 
+function resizeComposer() {
+  const input = $("#msg");
+  if (!input) return;
+  input.style.height = "auto";
+  input.style.height = Math.min(140, input.scrollHeight) + "px";
+  composerMode();
+}
+
 async function sendMessage() {
   const ta = $("#msg");
-  const text = ta.value.trim();
-  if (!text) return;
-  const reply = chatUI.reply;
-  ta.value = ""; ta.style.height = "auto"; composerMode(); haptic(); setReply(null);
-  state.messages.push({ id: 0, at: new Date().toISOString(), who: "me", text, channel: "web", buttons: [], reply_to: reply });
-  state.thinking = "думаю"; renderChat({ bottom: true });
-  try { await api("message", { json: { text, ...(reply ? { reply_to: reply.id } : {}) } }); } catch (err) { toast(err.message); }
+  const text = ta?.value.trim();
+  if (!text || chatUI.sending) return;
+  const reply = chatUI.reply, clear = draftSubmitted(ta);
+  chatUI.sending = true;
+  composerMode();
+  haptic();
+  try {
+    await api("message", { json: { text, ...(reply ? { reply_to: reply.id } : {}) } });
+    clear(); chatDraftChanged(true);
+    if (chatUI.reply === reply) setReply(null);
+    resizeComposer();
+    if (state.tab === "chat") await load("chat");
+  } catch (err) { toast(err.message); }
+  finally { chatUI.sending = false; composerMode(); }
 }
 
 /* Ответ на сообщение уходит и с голосовым, и с файлом: заголовок X-Reply-To (D52). */
@@ -1385,20 +1982,29 @@ function takeReply() {
 const MAX_FILE = 20 * 1024 * 1024;
 async function sendFiles(files) {
   const ta = $("#msg");
-  let caption = ta.value.trim(), reply = takeReply();
-  for (const file of files) {
-    if (file.size > MAX_FILE) { toast(`«${file.name}» больше 20 МБ — сожми или раздели`); continue; }
-    state.messages.push({ id: 0, at: new Date().toISOString(), who: "me", text: "📎 " + file.name + (caption ? " — " + caption : ""), channel: "web", buttons: [], reply_to: reply });
-    state.thinking = "смотрю файл"; renderChat({ bottom: true });
-    try {
-      const res = await fetch("/api/upload", { method: "POST", body: file, headers: { ...authHeaders(), "Content-Type": file.type || "application/octet-stream",
-        "X-File-Name": encodeURIComponent(file.name), "X-Caption": encodeURIComponent(caption), ...(reply ? { "X-Reply-To": String(reply.id) } : {}) } });
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Ошибка " + res.status);
-      haptic();
-    } catch (err) { toast(err.message); }
-    caption = ""; reply = null;
-  }
-  ta.value = ""; ta.style.height = "auto"; composerMode();
+  if (!ta || chatUI.sending) return;
+  const clear = draftSubmitted(ta), originalReply = chatUI.reply;
+  let caption = ta.value.trim(), reply = originalReply;
+  let accepted = false;
+  chatUI.sending = true;
+  composerMode();
+  try {
+    for (const file of files) {
+      if (file.size > MAX_FILE) { toast(`«${file.name}» больше 20 МБ — сожми или раздели`); continue; }
+      try {
+        const res = await fetch("/api/upload", { method: "POST", body: file, headers: { ...authHeaders(), "Content-Type": file.type || "application/octet-stream",
+          "X-File-Name": encodeURIComponent(file.name), "X-Caption": encodeURIComponent(caption), ...(reply ? { "X-Reply-To": String(reply.id) } : {}) } });
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Ошибка " + res.status);
+        if (!accepted) {
+          accepted = true; clear(); chatDraftChanged(true); resizeComposer();
+          if (chatUI.reply === originalReply) setReply(null);
+        }
+        caption = ""; reply = null;
+        haptic();
+      } catch (err) { toast(err.message); }
+    }
+    if (accepted && state.tab === "chat") await load("chat");
+  } finally { chatUI.sending = false; composerMode(); }
 }
 
 let recorder, chunks = [], recStart = 0;
@@ -1458,9 +2064,10 @@ function captureHtml() {
 }
 function bindCapture(root) {
   const save = root.querySelector("#n-save"); if (!save) return;
+  const [box] = bindDrafts(root, ["inbox"], "#n-cap");
   save.onclick = async () => {
-    const box = root.querySelector("#n-cap"), text = box.value.trim(); if (!text) return;
-    try { const r = await api("capture", { json: { text } }); notify("success"); toast("Записано" + (r.path ? ": " + r.path : "")); box.value = ""; } catch (err) { toast(err.message); }
+    const text = box.value.trim(), clear = draftSubmitted(box); if (!text) return;
+    try { const r = await api("capture", { json: { text } }); clear(); notify("success"); toast("Записано" + (r.path ? ": " + r.path : "")); } catch (err) { toast(err.message); }
   };
 }
 
@@ -1940,24 +2547,29 @@ const TOOLS = [
 function renderEditor() {
   const n = state.note;
   const draft = draftGet(n.path);
-  const text = draft && draft.sha === n.sha ? draft.text : n.text;
+  const text = draft?.text ?? n.text, baseSha = draft?.sha ?? n.sha;
   const root = noteRoot();
   root.innerHTML = `<div class="note-bar editing"><button id="e-cancel" class="note-back">Отмена</button>
       <span class="note-bar-title">${esc(noteName(n.path))}</span><button id="e-save" class="pill primary" title="Ctrl+S">Сохранить</button></div>
     <div class="md-tools">${TOOLS.map(([label, title], i) => `<button type="button" data-tool="${i}" title="${title}" aria-label="${title}">${esc(label)}</button>`).join("")}</div>
     <textarea id="e-text" class="md-source" spellcheck="true" autocapitalize="sentences">${esc(text)}</textarea>
-    ${draft && draft.sha === n.sha && draft.text !== n.text ? `<p class="muted small">Восстановлен несохранённый черновик.</p>` : ""}`;
+    ${draft && draft.text !== n.text ? `<p class="muted small">${draft.sha === n.sha ? "Восстановлен несохранённый черновик." : "Восстановлен черновик. Заметка изменилась, при сохранении Arvix предложит выбрать версию."}</p>` : ""}`;
   const ta = $("#e-text");
+  ta.dataset.baseSha = baseSha;
   const grow = () => { ta.style.height = "auto"; ta.style.height = Math.max(ta.scrollHeight + 4, window.innerHeight * 0.6) + "px"; };
   grow();
-  ta.addEventListener("input", () => { grow(); draftSet(n.path, { sha: n.sha, text: ta.value }); });
+  ta.addEventListener("input", () => { grow(); draftSet(n.path, { sha: baseSha, text: ta.value }); });
   ta.addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
     const start = ta.selectionStart, before = ta.value.slice(0, start), line = before.slice(before.lastIndexOf("\n") + 1);
     const m = line.match(/^(\s*)([-*+] \[[ xX]\] |[-*+] |(\d+)[.)] |> )/);
     if (!m) return;
     e.preventDefault();
-    if (line.trim() === m[2].trim()) { ta.setRangeText("", start - line.length, start, "end"); return; }  // пустой пункт — выйти из списка
+    if (line.trim() === m[2].trim()) {
+      ta.setRangeText("", start - line.length, start, "end");
+      ta.dispatchEvent(new Event("input"));
+      return;
+    }  // пустой пункт — выйти из списка
     const next = m[3] ? m[2].replace(/^\d+/, String(+m[3] + 1)) : m[2].replace(/\[[xX]\]/, "[ ]");
     ta.setRangeText("\n" + m[1] + next, start, ta.selectionEnd, "end");
     ta.dispatchEvent(new Event("input"));
@@ -1987,13 +2599,20 @@ function applyTool(ta, tool) {
 }
 
 async function saveEditor() {
-  const n = state.note, text = $("#e-text").value;
+  const n = state.note, editor = $("#e-text"), text = editor.value;
   if (text === n.text) { state.noteEdit = false; draftSet(n.path, null); renderNote(); return; }
   try {
-    state.note = await api("note", { json: { path: n.path, text, sha: n.sha } });
-    draftSet(n.path, null); state.noteEdit = false; renderNote(); notify("success"); toast("Сохранено");
+    const saved = await api("note", { json: { path: n.path, text, sha: editor.dataset.baseSha } });
+    const latest = draftGet(n.path);
+    if (latest?.text === text && latest.sha === editor.dataset.baseSha) draftSet(n.path, null);
+    else if (latest?.sha === editor.dataset.baseSha) draftSet(n.path, { ...latest, sha: saved.sha });
+    if (state.note?.path === n.path && state.tab === "notes") {
+      state.note = saved; state.noteEdit = Boolean(draftGet(n.path)); renderNote();
+    }
+    notify("success"); toast("Сохранено");
   } catch (err) {
     if (!(err.data && err.data.conflict)) { notify("error"); toast(err.message); return; }
+    if (state.note?.path !== n.path || state.tab !== "notes") return;
     openSheet(`<h2>Заметка изменилась</h2>
       <p class="muted small">Пока ты правил, её изменили на другом устройстве (Obsidian на ноутбуке или Arvix). Выбери версию — вторая не пропадёт молча.</p>
       <div class="field"><label>Их версия</label><pre class="conflict">${esc(err.data.text.slice(0, 1500))}</pre></div>
@@ -2006,7 +2625,9 @@ async function saveEditor() {
         catch (e2) { toast(e2.message); }
       };
       $("#c-theirs").onclick = async () => {
-        try { await api("capture", { json: { text: `Черновик «${noteName(n.path)}» (не сохранён из-за конфликта):\n${text}` } }); } catch (_) { /* Inbox — запасной путь */ }
+        const latest = draftGet(n.path)?.text ?? text;
+        try { await api("capture", { json: { text: `Черновик «${noteName(n.path)}» (не сохранён из-за конфликта):\n${latest}` } }); }
+        catch (failure) { toast(failure.message); return; }
         draftSet(n.path, null); state.noteEdit = false; closeSheet(); openNote(n.path); toast("Взял их версию, твою — в Inbox");
       };
     });
@@ -2766,7 +3387,7 @@ function onChange(ev) {
       state.data = await api("state"); renderTop();
       if (state.tab === "chat") {
         const r = await api("messages");
-        state.messages = r.messages; state.thinking = r.thinking || "";
+        state.messages = r.messages; state.thinking = r.thinking || ""; state.chatServerDraft = r.draft || null;
         if (!$("#msg") || document.activeElement !== $("#msg") || wasThinking) renderChat();
         else renderChat();
       } else {
@@ -2774,6 +3395,7 @@ function onChange(ev) {
         const last = r.messages.length ? r.messages[r.messages.length - 1] : null;
         if (last && last.id > state.seen && last.who === "arvix") $("#chat-dot").classList.remove("hidden");
         if (state.tab === "today") renderToday();
+        if (state.tab === "study") renderStudy();
         if (state.tab === "progress") { state.history = await api("history?days=30"); renderProgress(); }
         if (state.tab === "notes" && state.note && state.note.ink && !state.noteEdit && !inkOpen()) {
           const r = await api("note?path=" + encodeURIComponent(state.note.path));  // идёт расшифровка — статус и текст обновятся сами
@@ -2839,8 +3461,13 @@ async function sendShared() {
     await cache.delete(req);
   }
   history.replaceState(null, "", "/?tab=chat");
-  if (files.length) { const ta = $("#msg"); if (ta) ta.value = text; await sendFiles(files); }
-  else if (text) { const ta = $("#msg"); if (ta) { ta.value = text; ta.focus(); } }
+  const ta = $("#msg");
+  if (ta && text) {
+    ta.value = [ta.value, text].filter(Boolean).join("\n\n");
+    ta.dispatchEvent(new Event("input"));
+    if (!files.length) ta.focus();
+  }
+  if (files.length) await sendFiles(files);
 }
 
 try { setSideMini(localStorage.getItem(SIDE_KEY) === "1"); } catch (_) { setSideMini(false); }

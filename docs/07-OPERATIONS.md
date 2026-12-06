@@ -57,6 +57,9 @@ arvix setup --telegram --yes        # только привязать бота: 
 | `[schedule] silent_weekday` | `-1` | тихий день каждую неделю (`6` = воскресенье), `-1` — нет |
 | `[brain] claude_bin · timeout_sec · vault_tools · web_tools` | `claude` · `180` · `true` · `true` | путь к `claude`; таймаут головы; читает ли голова хранилище и папку памяти; ищет ли в интернете (D24) |
 | `[schedule] curiosity` | `18:30` | Arvix пишет первым раз в день (D27); `""` — выключено |
+| `[schedule] thinking` | `17:30` | практика мышления дня (D69), окно 4 ч, только по поводу из журнала; `""` — выключено |
+| `[thinking] breaks` | `true` | перерыв после фокуса 25+ мин и «вернись» в Telegram (D69); `false` — без перерывов |
+| `[vault_paths] thinking`, `method` | `03_Resources/Мышление`, `05_System/Мой метод.md` | журнал мышления по месяцам и «Мой метод» (D69) |
 | `[web] enabled · port · public_url · token` | `true` · `8787` · — · — | приложение (D26): API в службе бота на 127.0.0.1; внешний адрес пишет `deploy/web-setup.sh`; ключ — в базе, если не задан здесь |
 | `[weather] city` | — | запасной город для погоды, если в профиле его нет |
 | `[roles.voice] model` · `[roles.analyst] model` | `sonnet` · `sonnet` | модели голоса и совета — **только здесь** (правило №4) |
@@ -113,7 +116,7 @@ systemctl --user enable --now arvix-vault-sync.timer arvix-backup.timer
 
 **Обновление:**
 ```bash
-bash arvix-claude/deploy/sync-server.sh arvix@HOST   # сервер: код → install.sh → перезапуск бота
+bash arvix-claude/deploy/sync-server.sh arvix@HOST   # сервер: код → install.sh → проверка службы и doctor
 bash arvix-claude/deploy/install.sh                  # ноутбук: плагин и CLI
 ```
 
@@ -154,7 +157,9 @@ bash arvix-claude/deploy/install.sh                  # ноутбук: плаг�
 Восстановление журнала на месте: остановить бота, положить копию на место `arvix.db` (и удалить `arvix.db-wal`,
 `arvix.db-shm`), `arvix rebuild` (проверит инварианты), запустить.
 
-### 5.1. Сервер пропал — переезд на новый
+#Для печатных заданий новый сервер получает Cairo и шрифт при настройке. На уже настроенном Ubuntu/Debian установи `sudo apt-get install libcairo2 fonts-dejavu-core poppler-utils` перед обновлением. `pdftotext` читает текстовый слой загруженных учебных PDF.
+
+## 5.1. Сервер пропал — переезд на новый
 
 Всё делает `deploy/restore-server.sh` на ноутбуке. Нужен новый VPS (Ubuntu/Debian, 1 ядро, 1–4 ГБ; регион, где Claude
 доступен без VPN, а IP не заблокирован в РФ) и вход root по паролю от хостера.

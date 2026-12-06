@@ -20,6 +20,8 @@ POST /api/tasks {…} · /api/tasks/<id>/<op> · /api/tasks/<id>/photo (фото
     · /api/tasks/<id>/guide — «Как сделать» (D62): шаги в инструментах человека, пишет голова, ждём здесь же
 POST /api/focus {minutes, task | topic} · /api/focus/<pause|resume|stop|cancel> · /api/focus/note {event, note}
 POST /api/capture {text}      мысль в Inbox
+POST /api/draft {text, at}    черновик чата на сервере — виден на всех устройствах; GET /api/messages отдаёт его в draft
+GET  /api/thinking · POST /api/thinking {op, …}  мышление (D69): практики, привычки, правила метода, перерыв
 GET  /api/ink?path=…          конспект от руки (D66): страницы со штрихами · POST /api/ink {path, rev, pages, png}
 POST /api/ink/new {dir, name} · /api/ink/transcribe {path} — расшифровка в фоне (поток), запись — главным потоком
 POST /api/note {path, text, sha} · /api/note/new {dir, name} · /api/note/toggle {path, line, sha} · /api/note/link {a, b}
@@ -41,7 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from arvix import __version__
+from arvix import __version__, study_course, thinking
 from arvix.config import Config
 from arvix.core import ArvixError, Core, NoteConflict
 from arvix.store import Store
@@ -70,6 +72,7 @@ class WebApp:
         self.hub = hub
         self.core = core or Core(cfg, Store(cfg.db_path, shared=True))
         self.lock = threading.RLock()
+        self._course_slot = threading.BoundedSemaphore(1)
         self._ink_busy: set[str] = set()
         self._ink_again: set[str] = set()
         tg = cfg.section("telegram")
@@ -90,6 +93,26 @@ class WebApp:
             focus = self.core.store.kv_get(api.FOCUS)
         raw = json.dumps([row[0], focus, self.hub.busy], default=str, sort_keys=True)
         return hashlib.sha1(raw.encode()).hexdigest()[:12]
+
+    def run_course(self, brain: Any, work: dict[str, Any]) -> None:
+        """Read files and call the model outside the bot queue. Only the queue writes state."""
+        if not self._course_slot.acquire(blocking=False):
+            self.hub.post(lambda bot: study_course.apply(bot.core, work, None, "Арвикс проверяет другое занятие. Повтори отправку чуть позже."))
+            return
+
+        def work_in_background() -> None:
+            answer, error = None, ""
+            try:
+                answer = study_course.ask(brain, work)
+            except ArvixError as exc:
+                error = str(exc)
+            except Exception:
+                log.exception("не завершилась учебная проверка")
+                error = "Не удалось закончить проверку. Твоя попытка сохранена."
+            self._course_slot.release()
+            self.hub.post(lambda bot: study_course.apply(bot.core, work, answer, error))
+
+        threading.Thread(target=work_in_background, name="study-course", daemon=True).start()
 
     def transcribe_ink(self, path: str) -> None:
         """Расшифровка конспекта от руки (D66) в своём потоке: модель думает 30–90 с, а чат и
@@ -208,9 +231,15 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
             try:
                 if url.path == "/api/state":
                     self.send_json(app.read(lambda c: api.state_view(c, thinking=app.hub.busy)) | {"app_version": __version__})
+                elif url.path == "/api/thinking":
+                    self.send_json(app.read(lambda core: {**thinking.view(core), "break": thinking.break_view(core)}))
+                elif url.path == "/api/study-course":
+                    title = study_course.title_of(query.get("topic"))
+                    self.send_json(app.read(lambda c: study_course.view(c, title, suggestions=query.get("sources") == "1")))
                 elif url.path == "/api/messages":
                     before = int(query["before"]) if query.get("before") else None
-                    self.send_json({"messages": app.read(lambda c: api.messages_view(c, before=before)), "thinking": app.hub.busy})
+                    self.send_json({"messages": app.read(lambda c: api.messages_view(c, before=before)), "thinking": app.hub.busy,
+                                    "draft": app.read(lambda c: c.chat_draft())})
                 elif url.path == "/api/history":
                     days = max(7, min(int(query.get("days") or 30), 120))
                     self.send_json(app.read(lambda c: api.history_view(c, days)))
@@ -312,6 +341,12 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
                     job = api.react(message, emoji)  # неизвестная реакция — 400 сразу, не в очереди
                     app.hub.post(job, label="думаю" if Core.reaction_key(emoji) in Core.CONFUSED else "")
                     self.send_json({"queued": True}, HTTPStatus.ACCEPTED)
+                elif parts == ["draft"]:  # черновик чата: последний по времени правки побеждает (Core.set_chat_draft)
+                    body = self.body_json()
+                    if not isinstance(body.get("text", ""), str):
+                        raise ArvixError("Черновик — это текст")
+                    app.hub.post(api.chat_draft(body.get("text"), body.get("at")))
+                    self.send_json({"queued": True}, HTTPStatus.ACCEPTED)
                 elif parts == ["seen"]:
                     app.hub.post(api.seen(reply_id(self.body_json().get("upto"))))
                     self.send_json({"queued": True}, HTTPStatus.ACCEPTED)
@@ -319,6 +354,20 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
                     data = str(self.body_json().get("data") or "")
                     app.hub.post(api.button(data), label="думаю")
                     self.send_json({"queued": True}, HTTPStatus.ACCEPTED)
+                elif parts == ["study-course"]:
+                    body = self.body_json()
+                    result, job = app.hub.call(lambda bot: study_course.prepare(bot, body))
+                    if job:
+                        app.run_course(*job)
+                    self.send_json(result, HTTPStatus.ACCEPTED if job else HTTPStatus.OK)
+                elif parts == ["study-course", "pdf"]:
+                    query = dict(urllib.parse.parse_qsl(url.query))
+                    title = study_course.title_of(query.get("topic"))
+                    revision = int(query["revision"]) if query.get("revision") else None
+                    name = urllib.parse.unquote(self.headers.get("X-File-Name") or "Материал.pdf")
+                    data = self.body_bytes()
+                    self.send_json(app.hub.call(lambda bot: study_course.upload(bot.core, title, revision, data, name,
+                                                                              query.get("page"))))
                 elif parts == ["study"]:
                     self.send_json(app.hub.call(api.study(self.body_json()), timeout=200, label="разбираю занятие"))
                 elif parts == ["tasks"]:
@@ -346,6 +395,8 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
                     self.send_json(app.hub.call(api.focus_note(int(body.get("event")), str(body.get("note") or ""))))
                 elif len(parts) == 2 and parts[0] == "focus":
                     self.send_json(app.hub.call(api.focus_op(parts[1])))
+                elif parts == ["thinking"]:
+                    self.send_json(app.hub.call(api.thinking_op(self.body_json())))
                 elif parts == ["capture"]:
                     text = str(self.body_json().get("text") or "").strip()
                     if not text:

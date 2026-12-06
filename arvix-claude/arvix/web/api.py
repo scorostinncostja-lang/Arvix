@@ -14,6 +14,7 @@ from datetime import timedelta
 from typing import Any
 
 from arvix import learning_focus, rules, tools
+from arvix import thinking as practices_mod  # не thinking: так зовётся метка «думаю» в state_view
 from arvix.context import DAY_TYPES_RU, QUOTA_RU, end_time
 from arvix.core import ArvixError, Core
 from arvix.telegram import templates as tpl
@@ -57,6 +58,7 @@ def state_view(core: Any, *, thinking: str = "") -> dict[str, Any]:
         "gentle": gentle(core), "thinking": thinking, "version": st.last_event_id,
         "focus": focus_view(core, focus), "focus_choices": list(tpl.FOCUS_CHOICES),
         "tools_note": tools.path(core),  # список инструментов в Obsidian (D62): «Мои инструменты» открывает его
+        "break": practices_mod.break_view(core, now),  # перерыв после фокуса (D69): карточка с обратным отсчётом
     }
     tasks = st.tasks_on(today)
     if base["gentle"]:
@@ -66,6 +68,7 @@ def state_view(core: Any, *, thinking: str = "") -> dict[str, Any]:
                      "note": "Сегодня без плана и без цифр. Сон, еда, движение — и одна маленькая вещь, если захочется."})
         return base
     base["study_topics"] = learning_focus.topics_view(core)
+    base["practice"] = practices_mod.view(core)  # D69: практика дня, привычки, открытые практики — «Обучение» и «Сегодня»
     status = core.status()
     day = st.days.get(today)
     done = sum(1 for t in tasks if t.status == "done")
@@ -605,6 +608,19 @@ def ink_apply(job: dict[str, Any], answer: dict[str, Any] | None, error: str) ->
 
         bot.core.refresh()
         return ink.apply(bot.core, job, answer, error)
+    return run
+
+
+def chat_draft(text: Any, at: Any) -> Any:
+    """Черновик чата — на сервер, чтобы его видели все устройства (телефон, ноутбук, Mini App)."""
+    def run(bot: Any) -> dict[str, Any]:
+        return bot.core.set_chat_draft(text, at)
+    return run
+
+
+def thinking_op(body: dict[str, Any]) -> Any:
+    def run(bot: Any) -> dict[str, Any]:
+        return practices_mod.handle(bot, body)
     return run
 
 

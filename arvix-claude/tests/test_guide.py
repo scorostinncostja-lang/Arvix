@@ -82,7 +82,7 @@ class GuideTest(BotCase):
         note = (self.vault / self.core.vault.daily_path(self.core.today())).read_text()
         self.assertIn("## Как · Arvix", note)
         self.assertIn("каталог → №15: 6 задач", note)
-        self.assertIn("%% arvix:как %%", note)
+        self.assertNotIn("%% arvix:", note)
 
     def test_block_start_brings_steps_from_head_with_his_tools(self) -> None:
         t = self.task()

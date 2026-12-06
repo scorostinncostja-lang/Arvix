@@ -216,6 +216,13 @@ def build_context(core: Any, *, message: str = "", gentle: bool | None = None) -
         last = max(st.vault_reports)
         lines.append(f"ИСТОРИЯ OBSIDIAN: {len(st.vault_reports)} дневных отчётов с результатами. Последний: "
                      f"{last} — {st.vault_reports[last]['path']}. Для подробностей открой исходный отчёт.")
+    competing = sorted((g for g in goals if main and g["id"] != main[0]["id"]
+                        and not g.get("parent_id")), key=lambda g: (g.get("deadline") or "9999", g["title"]))[:6]
+    if competing:
+        lines.append("ДРУГИЕ АКТИВНЫЕ ЦЕЛИ (делят недельный бюджет):")
+        for goal in competing:
+            details = [goal.get("deadline") and f"до {goal['deadline']}", goal.get("metric")]
+            lines.append(f"  [{goal['id']}] {goal['title']}" + "".join(f" · {part}" for part in details if part))
     traits = sorted(st.traits.values(), key=lambda t: -int(t.get("severity", 3)))[:4]
     if traits:
         lines.append("ЧЕРТЫ: " + " · ".join(f"{t['kind']}: {t['title']}" + (f" → {t['counter_strategy']}" if t.get("counter_strategy") else "") for t in traits))
@@ -227,6 +234,9 @@ def build_context(core: Any, *, message: str = "", gentle: bool | None = None) -
 
     if found := initiative.patterns(core, today):  # считает код (D59): голова видит, что повторяется, и в разговоре
         lines.append("ПАТТЕРНЫ (повторяется — назови это, если к месту):\n" + "\n".join("  " + initiative.pattern_line(s) for s in found[:3]))
+    from arvix import thinking
+
+    lines += thinking.context_lines(core, now)  # D69: привычки, открытые практики, его метод, мыслитель недели
     issues = core.audit()
     if issues:  # код нашёл несостыковку — модель обязана её поднять (constitution/critical.md)
         lines.append("ПРОВЕРИТЬ:\n" + "\n".join(f"  ⚠️ {i}" for i in issues))

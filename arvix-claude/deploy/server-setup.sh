@@ -12,11 +12,11 @@ USER_NAME="${ARVIX_USER:-arvix}"
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq python3 rsync sqlite3 syncthing curl ca-certificates ffmpeg
+  apt-get install -y -qq python3 rsync sqlite3 syncthing curl ca-certificates ffmpeg libcairo2 fonts-dejavu-core poppler-utils
 elif command -v dnf >/dev/null 2>&1; then
-  dnf install -y -q python3 rsync sqlite syncthing curl ffmpeg
+  dnf install -y -q python3 rsync sqlite syncthing curl ffmpeg cairo dejavu-sans-mono-fonts poppler-utils
 elif command -v pacman >/dev/null 2>&1; then
-  pacman -Sy --noconfirm --needed python rsync sqlite syncthing curl ffmpeg
+  pacman -Sy --noconfirm --needed python rsync sqlite syncthing curl ffmpeg cairo ttf-dejavu poppler
 fi
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || { echo "Нужен Python 3.11+ (есть $(python3 --version))"; exit 1; }
 

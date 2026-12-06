@@ -738,15 +738,26 @@ class Core:
         return self._note_event(result, "append" if append else ("force" if force else "write"), source)
 
     def write_block(self, rel: str, name: str, content: str, *, create_with: str = "", source: str = "claude") -> dict[str, Any]:
-        from arvix.vault import VaultError
+        from arvix.vault import VaultConflict, VaultError, sha
 
         try:
-            result = self.vault.write_block(rel, name, content, create_with=create_with)
+            with self.tx():
+                vault = self.vault
+                path = vault.rel(vault.resolve(rel if str(rel).endswith(".md") else f"{rel}.md"))
+                previous = self.state.note_blocks.get((path, name))
+                result = vault.write_block(path, name, content, create_with=create_with, previous=previous)
+                result["owned"] = result["created"] or self.state.notes.get(path) == result["before"]
+                body = content.strip()
+                self.emit("note_written", {"path": path, "sha": result["sha"], "owned": result["owned"],
+                                           "created": result["created"], "mode": f"block:{name}",
+                                           "block_snapshot": {"anchor": body[:64], "size": len(body), "sha": sha(body)}}, source=source)
+                return result
+        except VaultConflict as exc:
+            if source == "l0":
+                return {"path": path, "owned": False, "created": False, "skipped": str(exc)}
+            raise ArvixError(str(exc)) from exc
         except VaultError as exc:
             raise ArvixError(str(exc)) from exc
-        if not result["owned"] and self.state.notes.get(result["path"]):
-            result["owned"] = True  # свой файл остаётся своим
-        return self._note_event(result, f"block:{name}", source)
 
     def save_note(self, rel: str, content: str, *, base_sha: str | None, source: str = "web") -> dict[str, Any]:
         """Правка человека из приложения (или новая заметка при base_sha=None). Файл изменился
@@ -1269,6 +1280,28 @@ class Core:
         with self.tx():
             self.emit("messages_read", {"upto": upto, "channel": channel}, source="seen")
         return True
+
+    CHAT_DRAFT = "chat_draft"
+
+    def chat_draft(self) -> dict[str, Any] | None:
+        """Черновик чата приложения — как в Telegram: переживает смену вкладки, перезагрузку, выход из приложения
+        и переход на другое устройство. Не событие журнала: это ещё не сказанное (runtime, как presence)."""
+        return self.store.kv_get(self.CHAT_DRAFT)
+
+    def set_chat_draft(self, text: Any, at: Any) -> dict[str, Any]:
+        """at — время правки на устройстве (мс). Опоздавший запрос со старым текстом не затирает новый;
+        часы устройства, убежавшие вперёд, не дают его черновику вечно побеждать."""
+        try:
+            at = int(at)
+        except (TypeError, ValueError) as exc:
+            raise ArvixError("Нет времени черновика") from exc
+        at = min(at, int(self.now().timestamp() * 1000) + 60_000)
+        current = self.chat_draft() or {}
+        if at < int(current.get("at") or 0):
+            return current
+        draft = {"text": str(text or "")[: self.MESSAGE_LIMIT], "at": at}
+        self.store.kv_set(self.CHAT_DRAFT, draft)
+        return draft
 
     def presence_ping(self) -> None:
         """Приложение открыто и на экране. Не событие журнала: пульс раз в 30 с засорил бы его, а прошлое

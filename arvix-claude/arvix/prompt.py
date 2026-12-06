@@ -18,11 +18,12 @@ from arvix.config import PACKAGE_DIR
 from arvix.context import build_context
 
 CONSTITUTION_DIR = PACKAGE_DIR / "constitution"
-SECTIONS = ("identity", "mission", "voice", "depth", "partner", "navigator", "mentor_mind", "autonomy_rule", "decision_rule",
-            "critical", "honesty", "boundaries", "safety_override")
-# Разделы, которые выпадают в мягком режиме: цена «в цифрах», разбор чужих ошибок, мнение о пропусках (D59) и план работы
-# по инструментам (D62) в 🟥 неуместны — там одна маленькая вещь, а не шаги к блоку.
-GENTLE_SKIP = frozenset({"decision_rule", "critical", "mentor_mind", "navigator"})
+SECTIONS = ("identity", "mission", "voice", "depth", "partner", "navigator", "mentor_mind", "autonomy_rule", "thinking",
+            "decision_rule", "critical", "honesty", "boundaries", "safety_override")
+# Разделы, которые выпадают в мягком режиме: цена «в цифрах», разбор чужих ошибок, мнение о пропусках (D59), план работы
+# по инструментам (D62) и привычки мышления (D69) в 🟥 неуместны — там одна маленькая вещь, а не шаги и практики.
+# Учитель (autonomy_rule) остаётся: объяснить по просьбе можно и в мягкий день.
+GENTLE_SKIP = frozenset({"decision_rule", "critical", "mentor_mind", "navigator", "thinking"})
 TONE_FILES = {"normal": "tone_norm", "pressure": "tone_pressure", "yellow": "tone_yellow", "red": "tone_red"}
 HARSH_TONES = ("tone_norm", "tone_pressure", "tone_yellow")
 EMERGENCY = "112"
@@ -126,7 +127,7 @@ def hook_context(core: Any) -> str:
         tone_block(st.mode, st.mentor_enabled),
     ]
     if not gentle:
-        parts += [constitution(st.profile, gentle=False, sections=("decision_rule", "critical", "navigator")), fewshot(gentle=False, only="harsh")]
+        parts += [constitution(st.profile, gentle=False, sections=("decision_rule", "critical", "navigator", "mentor_mind")), fewshot(gentle=False, only="harsh")]
     parts.append("<context>\n" + build_context(core, gentle=gentle) + "\n</context>")
     if not gentle:
         parts.append(first_session_block(core))
@@ -174,7 +175,7 @@ def render_output_style() -> str:
     header = (
         "---\n"
         "name: Arvix\n"
-        "description: Arvix — личный ментор. План, отчёты, разбор, сократовский режим. Голос, а не ассистент.\n"
+        "description: Arvix — личный ментор. План, отчёты, разбор, учитель, который учит думать самому. Голос, а не ассистент.\n"
         "keep-coding-instructions: false\n"
         "---\n\n"
         "<!-- Файл генерируется: python3 scripts/build_assets.py. Правь arvix/constitution/*. -->\n\n"
@@ -189,6 +190,6 @@ def render_claude_ai_instructions() -> str:
     note = (
         "<stateless>\nЗдесь у тебя нет доступа к журналу событий, задачам и Obsidian: они живут на ноутбуке.\n"
         "Не выдумывай цифры состояния. Если человек хочет отметить задачу, сон или трату — "
-        "скажи сделать это в Telegram-боте или в Claude Code.\nМетодика, голос и сократовский режим — те же.\n</stateless>"
+        "скажи сделать это в Telegram-боте или в Claude Code.\nМетодика, голос и правила учителя — те же.\n</stateless>"
     )
     return "\n\n".join([constitution({}, gentle=True, sections=sections), read_block("tone_norm"), note, fewshot(gentle=False)]) + "\n"

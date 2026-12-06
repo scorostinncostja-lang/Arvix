@@ -811,6 +811,42 @@ a { color: var(--accent); }
 .study-trail i.bad { background: var(--bad); }
 @media (max-width: 520px) { .study-act { padding: 10px 8px; text-align: center; font-size: 14px; } .study-act span { display: none; } }
 
+/* --- Мышление (D69): практики руками, привычки, пауза и перерыв --- */
+.think-card { display: grid; gap: 10px; border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); }
+.think-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.think-head h3 { margin: 0; }
+.think-offer { display: grid; gap: 6px; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 8%, var(--card)); }
+.think-offer p { margin: 0; }
+.think-offer .pills { margin: 0; }
+.think-open .study-row { padding: 8px 0; }
+.think-ic { width: 26px; flex: none; text-align: center; font-size: 18px; }
+.think-habits { display: flex; flex-wrap: wrap; gap: 6px; }
+.think-acts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.think-act { display: grid; gap: 2px; text-align: left; padding: 10px 12px; border-radius: 12px; background: var(--card-2);
+  border: 1px solid var(--line); font: inherit; color: inherit; cursor: pointer; min-height: 44px; }
+.think-act b { font-weight: 600; font-size: 14px; }
+.think-act span { font-size: 12px; color: var(--muted); }
+.think-foot { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.think-foot .link { text-align: left; white-space: normal; }
+.study-home > *, .today-side > * { min-width: 0; }  /* длинная строка не раздвигает сетку шире экрана телефона */
+.think-sheet { display: grid; gap: 10px; }
+.think-sheet h2 { margin: 0; }
+.think-sheet .card { margin: 0; }
+.think-prompt { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--card-2); }
+.think-quote { margin: 0; padding: 8px 12px; border-left: 3px solid var(--accent); color: var(--muted); }
+.think-thinker p { margin: 6px 0 0; }
+.think-pause { display: grid; justify-items: center; gap: 8px; text-align: center; padding: 8px 0; }
+.think-ring { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+.think-rule { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--line); }
+.think-cue { padding: 8px 12px; border-radius: 12px; background: color-mix(in srgb, var(--accent-2) 12%, var(--card)); font-size: 14px; display: grid; gap: 4px; }
+.think-cue .link { justify-self: start; }
+.think-break { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent-2) 40%, transparent); }
+.think-break b span { font-variant-numeric: tabular-nums; }
+.think-mini { display: grid; gap: 6px; text-align: left; width: 100%; }
+.think-mini .think-offer { padding: 0; background: none; }
+@media (max-width: 520px) { .think-acts { grid-template-columns: repeat(2, 1fr); } }
+
 /* --- Конспект от руки (D66): холст на весь экран, бумага всегда белая, панель — крупные цели под палец --- */
 .crumbs-actions { display: flex; gap: 6px; flex: none; }
 .ink-on, .ink-on body { overflow: hidden; }
@@ -866,3 +902,13 @@ a { color: var(--accent); }
   --text: #edf0f5; --muted: #bac3d1; --line: #394253; --line-2: #657187; color: var(--text); }
 .ink-night .ink-paper { background: #171b22; }
 #ink-night[aria-pressed="true"] { background: var(--card-2); border-color: var(--line-2); }
+
+/* Практикум: упражнение и попытка остаются в одном окне. */
+.study-course form, .study-course details[open] { display: grid; gap: .75rem; }
+.study-course summary { cursor: pointer; font-weight: 650; }
+.study-course details { padding-block: .45rem; }
+.study-course details > .pills { margin-top: .5rem; }
+.study-course .study-do { white-space: pre-wrap; overflow-wrap: anywhere; }
+.study-course [data-course-status]:empty { display: none; }
+.study-course input[type="file"] { max-width: 100%; }
+.study-course .study-step p { margin-block: .35rem; }

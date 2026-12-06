@@ -38,6 +38,8 @@ ACTION_TYPES = (
     # Так человек говорит словами, а не командами: «засеки 45 минут физика» → таймер.
     "plan_schedule", "show_schedule", "start_focus", "stop_focus", "show_day", "show_status",
     "show_week", "show_goals", "debrief_now", "rest_day", "silent_day", "open_app", "install_app", "offer_return",
+    # D69: «сам → пауза → вернись» по его просьбе — text: задача его словами
+    "think",
 )
 UI_ACTIONS = frozenset(ACTION_TYPES[ACTION_TYPES.index("plan_schedule"):])
 ACTION_RU = {
@@ -137,6 +139,13 @@ RETRO_SCHEMA = {
         "insights": {
             "type": "array",
             "items": {"type": "object", "properties": {"text": {"type": "string"}, "evidence": {"type": "array", "items": {"type": "integer"}}}, "required": ["text", "evidence"]},
+        },
+        # D69: одно правило в личный метод — с доказательством; решает человек кнопкой
+        "method": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}, "why": {"type": "string"},
+                           "evidence": {"type": "array", "items": {"type": "integer"}}},
+            "required": ["text", "evidence"],
         },
     },
     "required": ["message", "directives"],

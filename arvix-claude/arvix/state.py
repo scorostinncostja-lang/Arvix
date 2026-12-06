@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
-from arvix import rules
+from arvix import practices, rules
 from arvix.store import Event
 
 # Источники, которые означают «человек что-то сделал сам» (для протокола игнора).
@@ -101,8 +101,13 @@ class State:
     expenses: list[dict[str, Any]] = field(default_factory=list)
     learning: list[dict[str, Any]] = field(default_factory=list)
     study_focus: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Мышление (D69, arvix/thinking.py): практики по id, привычки по ключу практики, правила личного метода по id
+    thinking: dict[str, dict[str, Any]] = field(default_factory=dict)
+    habits: dict[str, dict[str, Any]] = field(default_factory=dict)
+    method_rules: dict[str, dict[str, Any]] = field(default_factory=dict)
     ink: dict[str, dict[str, Any]] = field(default_factory=dict)  # конспекты от руки (D66): путь заметки → страницы и расшифровка
     safety: list[dict[str, Any]] = field(default_factory=list)
+    note_blocks: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     notes: dict[str, str] = field(default_factory=dict)  # заметки Arvix: путь → хэш последней записи
     budget: dict[str, Any] = field(default_factory=dict)
     # Как в мессенджере (D52): реакция человека на сообщение (id события → эмодзи) и до какого сообщения он прочитал
@@ -204,10 +209,47 @@ class State:
         # D65: событие несёт только изменённые поля темы — сливаем с прежним; события D63–D64 — полные снимки.
         prior = self.study_focus.get(p["topic"], {})
         entry = {**prior, **p, "revision": ev.id}
+        if "course" in p:
+            turns = (prior.get("course") or {}).get("turns", [])
+            if "course_turn" in p:
+                turns = [*turns, p["course_turn"]]
+            entry["course"] = {**p["course"], "turns": turns}
         if p.get("kind") == "record":
             mark = {"day": p.get("day") or ev.at.date().isoformat(), "score": p.get("score"), "clean": p.get("clean")}
             entry["history"] = [*(prior.get("history") or []), mark][-20:]
         self.study_focus[p["topic"]] = entry
+
+    # --- мышление (D69) ---------------------------------------------------------------------------
+
+    def _on_practice_started(self, ev: Event, p: dict, day: Day) -> None:
+        self.thinking[p["id"]] = {**p, "day": ev.local_date.isoformat(), "created": ev.at.isoformat(),
+                                  "event_id": ev.id, "answers": {}, "skipped": []}
+
+    def _on_practice_answered(self, ev: Event, p: dict, day: Day) -> None:
+        entry = self.thinking.get(p["id"])
+        if entry is None:
+            return
+        entry["answers"] = {**entry["answers"], p["field"]: p.get("text") or ""}
+        if p.get("skipped"):
+            entry["skipped"] = [*entry["skipped"], p["field"]]
+        if not entry.get("filled_day") and practices.filled(entry["kind"], entry["answers"]):
+            entry["filled_day"] = ev.local_date.isoformat()  # день, когда практика сделана, — для «N из 7 дней»
+
+    def _on_practice_paused(self, ev: Event, p: dict, day: Day) -> None:
+        if entry := self.thinking.get(p["id"]):
+            entry.update(pause_until=p["until"], pause_min=p.get("minutes"))
+
+    def _on_practice_closed(self, ev: Event, p: dict, day: Day) -> None:
+        if entry := self.thinking.get(p["id"]):
+            entry.update(closed_day=ev.local_date.isoformat(), outcome=p.get("outcome"), result=p.get("result"),
+                         note_path=p.get("note_path"))
+
+    def _on_habit_set(self, ev: Event, p: dict, day: Day) -> None:
+        self.habits[p["habit"]] = {"status": p["status"], "since": ev.local_date.isoformat()}
+
+    def _on_method_rule(self, ev: Event, p: dict, day: Day) -> None:
+        prior = self.method_rules.get(p["id"], {"date": ev.local_date.isoformat(), "event_id": ev.id})
+        self.method_rules[p["id"]] = {**prior, **p, "changed": ev.local_date.isoformat()}
 
     def _on_ink_saved(self, ev: Event, p: dict, day: Day) -> None:
         entry = self.ink.setdefault(p["path"], {"png": {}, "text": {}})
@@ -384,6 +426,8 @@ class State:
                 task.guide["note_path"] = new
 
     def _on_note_written(self, ev: Event, p: dict, day: Day) -> None:
+        if "block_snapshot" in p:
+            self.note_blocks[(p["path"], p["mode"][6:])] = p["block_snapshot"]
         if p.get("owned"):
             self.notes[p["path"]] = p["sha"]
         else:

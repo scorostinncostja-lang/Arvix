@@ -39,7 +39,7 @@ class InkTest(BotCase):
         self.assertEqual(note["pages"], [{"bg": "grid", "strokes": []}])
         text = (self.vault / note["path"]).read_text(encoding="utf-8")
         self.assertIn(f'ink: "{note["dir"]}"', text)
-        self.assertIn("%% arvix:ink-pages %%", text)
+        self.assertNotIn("%% arvix:", text)
         view = api.note_view(self.core, note["path"])
         self.assertEqual(view["ink"]["dir"], note["dir"])
         self.assertIsNone(api.note_view(self.core, self.plain_note())["ink"])
@@ -105,7 +105,7 @@ class InkTest(BotCase):
         text = (self.vault / note["path"]).read_text(encoding="utf-8")
         self.assertIn("> [!abstract]- Расшифровка Arvix", text)
         self.assertIn("> $ax^2+bx+c=0$", text)
-        self.assertIn("![[", text.split("%% arvix:ink-text %%")[0], "почерк — до расшифровки, его видно первым")
+        self.assertIn("![[", text.split("> [!abstract]-")[0], "почерк — до расшифровки, его видно первым")
         # человек дописал свой текст в заметку — Arvix его не трогает
         (self.vault / note["path"]).write_text(text + "\nМоя приписка\n", encoding="utf-8")
         # дописал только вторую страницу — голова видит только её
