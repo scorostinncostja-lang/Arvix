@@ -774,6 +774,32 @@ class Core:
             raise ArvixError(str(exc)) from exc
         return self._note_event(result, "create" if result["created"] else "edit", source) if result["changed"] else result
 
+    def delete_note(self, rel: str, *, base_sha: str, source: str = "web") -> dict[str, Any]:
+        from arvix.note_trash import delete
+        from arvix.vault import VaultConflict, VaultError
+        try:
+            with self.tx():
+                result = delete(self.vault, rel, base_sha)
+                self.emit("note_deleted", result, source=source)
+                return result
+        except VaultConflict as exc:
+            raise NoteConflict(str(exc), exc.path, exc.current) from exc
+        except VaultError as exc:
+            raise ArvixError(str(exc)) from exc
+
+    def move_note(self, rel: str, folder: str, *, base_sha: str) -> dict[str, Any]:
+        from arvix.note_trash import move
+        from arvix.vault import VaultConflict, VaultError
+        try:
+            with self.tx():
+                result = move(self.vault, rel, folder, base_sha)
+                self.emit("note_moved", result, source="web")
+                return result
+        except VaultConflict as exc:
+            raise NoteConflict(str(exc), exc.path, exc.current) from exc
+        except (VaultError, OSError) as exc:
+            raise ArvixError(str(exc)) from exc
+
     def update_note(self, rel: str, transform: Any, *, source: str = "claude") -> dict[str, Any]:
         result = self.vault.update_text(rel, transform, owned_sha=self.state.notes.get(rel))
         return self._note_event(result, "fields", source) if result["changed"] else result
@@ -951,6 +977,13 @@ class Core:
                 **({"fixed": bool(block["fixed"])} if "fixed" in block else {}),
             })
         with self.tx():
+            proposed = {"day_type": day_type, "blocks": clean}
+            if all(self.state.templates.get(d) == proposed for d in days):
+                return
+            if self.today().weekday() in days:
+                for task in self.state.tasks_on(self.today()):
+                    if task.source == "recurring" and task.status == "planned" and task.start and self.at(self.today(), task.start) > self.now():
+                        self.cancel_task(task.id, reason="Распорядок обновлён человеком", source=source)
             self.emit("template_set", {"weekdays": days, "day_type": day_type, "blocks": clean}, source=source)
 
     # --- интервью -----------------------------------------------------------------
@@ -1247,6 +1280,28 @@ class Core:
         with self.tx():
             self.emit("messages_read", {"upto": upto, "channel": channel}, source="seen")
         return True
+
+    CHAT_DRAFT = "chat_draft"
+
+    def chat_draft(self) -> dict[str, Any] | None:
+        """Черновик чата приложения — как в Telegram: переживает смену вкладки, перезагрузку, выход из приложения
+        и переход на другое устройство. Не событие журнала: это ещё не сказанное (runtime, как presence)."""
+        return self.store.kv_get(self.CHAT_DRAFT)
+
+    def set_chat_draft(self, text: Any, at: Any) -> dict[str, Any]:
+        """at — время правки на устройстве (мс). Опоздавший запрос со старым текстом не затирает новый;
+        часы устройства, убежавшие вперёд, не дают его черновику вечно побеждать."""
+        try:
+            at = int(at)
+        except (TypeError, ValueError) as exc:
+            raise ArvixError("Нет времени черновика") from exc
+        at = min(at, int(self.now().timestamp() * 1000) + 60_000)
+        current = self.chat_draft() or {}
+        if at < int(current.get("at") or 0):
+            return current
+        draft = {"text": str(text or "")[: self.MESSAGE_LIMIT], "at": at}
+        self.store.kv_set(self.CHAT_DRAFT, draft)
+        return draft
 
     def presence_ping(self) -> None:
         """Приложение открыто и на экране. Не событие журнала: пульс раз в 30 с засорил бы его, а прошлое

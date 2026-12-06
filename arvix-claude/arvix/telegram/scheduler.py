@@ -56,6 +56,7 @@ class Scheduler:
 
         self.focus(now)
         self.panel()
+        self.plan_check(now)
         if silent_days >= 2 and not back:
             self.ignore_protocol(now, silent_days)
             return
@@ -76,6 +77,31 @@ class Scheduler:
             self.sleep_question(now, day)
             self.retro(now)
         self.debrief(now)
+
+    def plan_check(self, now: datetime) -> None:
+        """One concrete invitation on an unplanned day; silence/focus/rest are respected."""
+        from arvix import initiative
+        core = self.core
+        if not core.cfg.section("planning").get("enabled", True):
+            return
+        day = core.state.day(now.date())
+        if initiative.blocked(core, now) or day.day_type in ("recovery", "silent") or self.bot.await_get():
+            return
+        if not (self.brief_time() + timedelta(minutes=45) <= now < core.at(now.date(), "18:00")):
+            return
+        if any(t.status != "cancelled" for t in core.state.tasks_on(now.date())):
+            return
+        key = f"plan-check:{now.date().isoformat()}"
+        if core.sent(key):
+            return
+        retry = float(core.store.kv_get("plan_check_retry", 0))
+        if now.timestamp() < retry:
+            return
+        try:
+            self.bot.send_plan_check(key)
+            core.store.kv_set(initiative.LAST, now.timestamp())
+        except TelegramError:
+            core.store.kv_set("plan_check_retry", now.timestamp() + 3600)
 
     def _once(self, key: str, when: datetime, now: datetime, window: timedelta) -> bool:
         return when <= now < when + window and not self.core.sent(key)

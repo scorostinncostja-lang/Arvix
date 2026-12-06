@@ -33,6 +33,11 @@ def check_drafts(page, note):
     page.reload()
     tab("chat")
     expect(field).to_have_value(draft)
+    # WebView Telegram или другое устройство: память браузера пуста — черновик возвращается с сервера
+    page.evaluate("Object.keys(localStorage).filter((k) => k.startsWith('arvix_form')).forEach((k) => localStorage.removeItem(k))")
+    page.reload()
+    tab("chat")
+    expect(field).to_have_value(draft)
     send = page.get_by_role("button", name="Отправить", exact=True)
     expect(send).to_be_visible()
     expect(send).not_to_have_class("round send rec")

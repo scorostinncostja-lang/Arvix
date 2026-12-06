@@ -163,16 +163,7 @@ def history_view(core: Any, days: int = 30) -> dict[str, Any]:
     today = core.today()
     if gentle(core):
         return {"gentle": True, "days": [], "goals": [], "week": None}
-    rows = []
-    for offset in range(days - 1, -1, -1):
-        d = today - timedelta(days=offset)
-        day = st.days.get(d)
-        tasks = st.tasks_on(d)
-        rows.append({
-            "date": d.isoformat(), "done": sum(1 for t in tasks if t.status == "done"), "total": len(tasks),
-            "completion": st.completion(d), "sleep_min": day.sleep_min if day else None,
-            "deep_min": day.deep_min if day else 0,
-        })
+    rows = [history_day(core, today - timedelta(days=offset)) for offset in range(days - 1, -1, -1)]
     week = st.week_stats(today)
     quotas = core.cfg.mech("quotas") or {}
     plan = core.budget()
@@ -187,6 +178,23 @@ def history_view(core: Any, days: int = 30) -> dict[str, Any]:
             "quotas": [{"key": k, "label": QUOTA_RU.get(k, k), "done": week["quotas"].get(k, 0), "need": v} for k, v in quotas.items()],
             "spent": sum(week["expenses"].values()),
         },
+    }
+
+
+def history_day(core: Any, d: Any) -> dict[str, Any]:
+    st = core.state
+    day = st.days.get(d)
+    tasks = st.tasks_on(d)
+    archive = st.vault_reports.get(d.isoformat(), {})
+    return {
+        "date": d.isoformat(),
+        "total": len(tasks) if tasks else archive.get("total", 0),
+        "done": sum(t.status == "done" for t in tasks) if tasks else archive.get("done", 0),
+        "completion": st.completion(d) if tasks else archive.get("completion"),
+        "deep_min": (day.deep_min if day else 0) or archive.get("deep_min", 0),
+        "sleep_min": (day.sleep_min if day else None) or archive.get("sleep_min"),
+        "focus": (len(day.focus) if day else 0) or archive.get("focus", 0),
+        "report": archive.get("path"), "excerpt": archive.get("excerpt", ""),
     }
 
 
@@ -214,15 +222,11 @@ def heatmap_view(core: Any, weeks: int = 53) -> dict[str, Any]:
     active = 0
     while d <= today:
         day = st.days.get(d)
-        tasks = st.tasks_on(d)
-        done = sum(1 for t in tasks if t.status == "done")
-        completion = st.completion(d)
-        deep = day.deep_min if day else 0
-        level = heat_level(completion, deep, done, core.deep_target(d))
+        row = history_day(core, d)
+        level = heat_level(row["completion"], row["deep_min"], row["done"], core.deep_target(d))
         rest = bool(day and (day.silent or day.day_type in ("recovery", "silent")))
-        tracked = st.first_date is not None and d >= st.first_date
-        days.append({"date": d.isoformat(), "level": level if tracked else -1, "rest": rest and not level, "done": done,
-                     "total": len(tasks), "deep_min": deep, "completion": completion, "focus": len(day.focus) if day else 0})
+        tracked = row["report"] or (st.first_date is not None and d >= st.first_date)
+        days.append({**row, "level": level if tracked else -1, "rest": rest and not level})
         active += 1 if level else 0
         d += timedelta(days=1)
     return {"days": days, "active": active, "start": start.isoformat()}
@@ -489,6 +493,19 @@ def note_save(path: str, text: str, base_sha: str | None) -> Any:
     return run
 
 
+def note_delete(path: str, base_sha: str) -> Any:
+    def run(bot: Any) -> Any:
+        return bot.core.delete_note(path, base_sha=base_sha, source="web")
+    return run
+
+
+def note_move(path: str, folder: str, base_sha: str) -> Any:
+    def run(bot: Any) -> Any:
+        result = bot.core.move_note(path, folder, base_sha=base_sha)
+        return note_view(bot.core, result["destination"])
+    return run
+
+
 def note_create(folder: str, name: str) -> Any:
     def run(bot: Any) -> dict[str, Any]:
         import re
@@ -591,6 +608,13 @@ def ink_apply(job: dict[str, Any], answer: dict[str, Any] | None, error: str) ->
 
         bot.core.refresh()
         return ink.apply(bot.core, job, answer, error)
+    return run
+
+
+def chat_draft(text: Any, at: Any) -> Any:
+    """Черновик чата — на сервер, чтобы его видели все устройства (телефон, ноутбук, Mini App)."""
+    def run(bot: Any) -> dict[str, Any]:
+        return bot.core.set_chat_draft(text, at)
     return run
 
 

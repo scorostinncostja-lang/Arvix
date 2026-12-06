@@ -69,7 +69,7 @@ FOCUS = "focus"
 HISTORY = 14
 DIALOG_DAY = "dialog_day"
 TYPING_EVERY = 4.0  # «печатает…» в Telegram гаснет через 5 с — обновляем чуть чаще
-NOTES_ASK = re.compile(r"заметк|обсидиан|obsidian|хранилищ|конспект|роадмап|роудмап|в моих|найди|поищи|записано|файл", re.IGNORECASE)
+NOTES_ASK = re.compile(r"заметк|обсидиан|obsidian|хранилищ|конспект|роадмап|роудмап|в моих|найди|поищи|записано|файл|прогресс|мо[ияих]+ цел", re.IGNORECASE)
 ANALYST_RULES = """<analyst>
 Ты — аналитик Arvix. Ты не пересказываешь события — их видно и так.
 Ты ищешь связь, которую человек сам не замечает.
@@ -106,7 +106,14 @@ SCHEDULE_RULES = """<schedule>
   это занятое время. Код не меняет его объём и не делает из него задач с напоминаниями и отчётами.
   Всё остальное (самостоятельная учёба, глубокая работа, спорт, отдых) — fixed=false: длительность этих блоков
   код сам подстраивает раз в неделю по фактам (автонагрузка, старт — 70 %), ставь честную норму.
-- Спорт — сколько человек уже делает (sphere sport), не меньше.
+- Движение (sphere sport): учитывай опыт, ограничения, оборудование и восстановление.
+  Не назначай одинаковые 15 отжиманий всем. Если уровень неизвестен, предложи прогулку/мягкую разминку,
+  а про домашние упражнения задай один вопрос перед точной нагрузкой. Не наращивай через боль/усталость.
+- Каждой активной цели — ближайший проверяемый результат, а не абстрактное «развитие».
+- Привычка — один небольшой повторяемый шаг, привязанный к существующему делу; не десять новых сразу.
+- В неделе должны быть место общению (social), восстановлению (health, tags offscreen) и движению.
+  Не забивай всё свободное время задачами; отдых — полноценная часть плана. Не выдумывай встречи.
+- Если важного факта нет, назови допущение в summary. Уточняй максимум один вопрос за раз.
 - Один восстановительный день (recovery): прогулка, спорт, отдых без экрана (tags offscreen), без учёбы.
 - Названия конкретные («Математика ОГЭ: задание 1–5»), если в ответах есть предметы, экзамены и цели.
 - importance 4–5 — только главное (экзамены, главная цель), остальное 2–3.
@@ -880,7 +887,16 @@ class Bot:
 
     def on_schedule_button(self, op: str) -> None:
         pending = self.core.store.kv_get(PENDING)
-        if op == "save" and pending:
+        if op == "build":
+            if not self.core.state.interview.get("day_weekday") and not self.core.state.templates:
+                self.await_set("schedule_edit")
+                self.send("Когда на неделе ты занят школой/работой, а когда свободен? Напиши обычный день: подъём, занятое время и отбой. Начнём с этого, без длинной анкеты.")
+            else:
+                self.propose_schedule("Собери посильный распорядок: шаг к основной цели, одна привычка, движение, общение и отдых. Только в известных свободных окнах. Учти текущее время и не планируй прошедшие часы.")
+        elif op == "later":
+            self.core.store.kv_set("plan_check_retry", self.core.now().timestamp() + 24 * 3600)
+            self.send("Хорошо. Сегодня больше не предлагаю план. Скажи, когда понадобится.")
+        elif op == "save" and pending:
             for template in pending:
                 self.core.set_template(template["weekdays"], template["day_type"], template["blocks"], source="telegram")
             self.core.store.kv_del(PENDING)
@@ -1211,6 +1227,15 @@ class Bot:
         self.send_rich(guide.render(task.guide, task, lead=tpl.reminder_start(task) + thinking.block_cue(self.core, task)), key=key)
         return True
 
+    def send_plan_check(self, key: str) -> None:
+        goals = [g for g in self.core.state.goals.values() if g.get("status", "active") == "active"]
+        main = next((g for g in goals if g.get("kind") == "main"), goals[0] if goals else None)
+        goal = f"Шаг к цели «{main['title']}»" if main else "Одно главное дело"
+        self.send("На сегодня пока нет задач. Предлагаю собрать посильный день: "
+                  + goal + ", немного движения и время на отдых. Общение и одну новую привычку распределим по неделе. "
+                  "Распорядок покажу до сохранения.",
+                  [[("Собрать план", "s:build"), ("Не сегодня", "s:later")]], key=key)
+
     def propose_schedule(self, wishes: str = "") -> None:
         """Один вызов модели: ответы интервью + бюджет → шаблоны дней на подтверждение."""
         core = self.core
@@ -1229,7 +1254,7 @@ class Bot:
         system = "\n\n".join([constitution(st.profile, gentle=True, sections=("identity", "honesty")), SCHEDULE_RULES,
                                 "<context>\n" + build_context(core) + "\n</context>"])
         with self.typing_kept():
-            result = self.brain.ask(system=system, prompt=prompt, schema=TEMPLATES_SCHEMA, role="voice", vault_tools=True)
+            result = self.brain.ask(system=system, prompt=prompt, schema=TEMPLATES_SCHEMA, role="voice", vault_tools=True, message="Составь план недели по целям")
         if not result or not result.get("templates"):
             self.send("Не вышло собрать распорядок. " + (self.brain_down_hint() or "Опиши неделю ещё раз чуть позже."))
             return
@@ -1366,14 +1391,16 @@ class Bot:
         from arvix.vault import Vault
 
         try:
-            found = Vault(self.core.cfg.vault, self.core.cfg.vault_paths).search(text, 5)
+            vault = Vault(self.core.cfg.vault, self.core.cfg.vault_paths)
+            if re.search(r"(?:вс[еёюя]|вес[ьё])[\s\w-]{0,28}(?:хранилищ|обсидиан|obsidian|заметк)|(?:хранилищ|обсидиан|obsidian)\w* (?:целиком|полностью)", text, re.I):
+                return "<vault_review>\n" + vault.review_text() + "\n</vault_review>"
+            found = vault.search(text, 5)
         except OSError:
             return ""
         if not found:
             return ""
-        rows = [f"{r['path']}" + (f" — «{r['heading']}»" if r["heading"] else "") + f": {r['snippet']}" for r in found]
-        return ("<vault_hits>\nНайдено кодом в хранилище по словам сообщения. Если этого мало — открой файл (Read).\n"
-                + "\n".join(rows) + "\n</vault_hits>")
+        rows = [f"{r['path']} — {r['heading']}: {r['snippet']}" for r in found]
+        return "<vault_hits>\nФрагменты заметок по запросу человека:\n" + "\n".join(rows) + "\n</vault_hits>"
 
     def recall_block(self, text: str) -> str:
         try:
@@ -1440,9 +1467,21 @@ class Bot:
         # Статичная часть — системный промпт (из кэша), всё живое — в запросе (D40).
         system, prompt = voice_prompt(core, channel=self.channel if self.channel == "telegram" else "telegram",
                                       message=text, history=history, extra=extra.strip())
+        # A greeting needs current facts, not the entire tools/action catalogue and conversation archive.
+        from arvix.routing import route
+        if getattr(self.brain, "provider", "") == "codex" and route(text)[0] == "fast":
+            system = ("Ты Arvix, личный помощник. Ответь по-русски кратко и естественно, без давления, "
+                      "похвалы и вопросов-анкеты. Не выдумывай факты и не обещай записать данные. "
+                      "На приветствие — приветствие и, если уместно, один ближайший шаг. "
+                      "На сообщение о пробуждении не утверждай длительность сна. "
+                      "При усталости или выключенном менторе не призывай к продуктивности.")
+            tasks = [t for t in core.state.tasks_on(core.today()) if t.is_open]
+            next_task = next((t for t in tasks if t.start and t.start >= core.now().strftime("%H:%M")), None)
+            prompt = (f"Время: {core.now():%H:%M}. Режим: {core.effective_mode()}. Ментор: {core.state.mentor_enabled}. "
+                      f"Ближайшее дело: {next_task.title if next_task else 'нет запланированного'}.\nСообщение: {text}")
         # Навыки (D33): в 🟥 и при выключенном менторе — только мягкие (разговор, тревога), правило №5.
         skills = "gentle" if core.effective_mode() == "red" or not core.state.mentor_enabled else "full"
-        ask = {"system": system, "schema": VOICE_SCHEMA, "vault_tools": True, "web": True, "skills": skills, "effort": effort_for(text)}
+        ask = {"system": system, "schema": VOICE_SCHEMA, "vault_tools": True, "web": True, "skills": skills, "effort": effort_for(text), "message": text}
         with self.typing_kept():
             result = self.brain.ask(prompt=prompt, **ask)
             if result is None:

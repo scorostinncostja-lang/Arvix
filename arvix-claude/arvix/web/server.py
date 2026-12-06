@@ -20,6 +20,8 @@ POST /api/tasks {…} · /api/tasks/<id>/<op> · /api/tasks/<id>/photo (фото
     · /api/tasks/<id>/guide — «Как сделать» (D62): шаги в инструментах человека, пишет голова, ждём здесь же
 POST /api/focus {minutes, task | topic} · /api/focus/<pause|resume|stop|cancel> · /api/focus/note {event, note}
 POST /api/capture {text}      мысль в Inbox
+POST /api/draft {text, at}    черновик чата на сервере — виден на всех устройствах; GET /api/messages отдаёт его в draft
+GET  /api/thinking · POST /api/thinking {op, …}  мышление (D69): практики, привычки, правила метода, перерыв
 GET  /api/ink?path=…          конспект от руки (D66): страницы со штрихами · POST /api/ink {path, rev, pages, png}
 POST /api/ink/new {dir, name} · /api/ink/transcribe {path} — расшифровка в фоне (поток), запись — главным потоком
 POST /api/note {path, text, sha} · /api/note/new {dir, name} · /api/note/toggle {path, line, sha} · /api/note/link {a, b}
@@ -30,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import logging
 import mimetypes
 import threading
@@ -235,12 +238,22 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
                     self.send_json(app.read(lambda c: study_course.view(c, title, suggestions=query.get("sources") == "1")))
                 elif url.path == "/api/messages":
                     before = int(query["before"]) if query.get("before") else None
-                    self.send_json({"messages": app.read(lambda c: api.messages_view(c, before=before)), "thinking": app.hub.busy})
+                    self.send_json({"messages": app.read(lambda c: api.messages_view(c, before=before)), "thinking": app.hub.busy,
+                                    "draft": app.read(lambda c: c.chat_draft())})
                 elif url.path == "/api/history":
                     days = max(7, min(int(query.get("days") or 30), 120))
                     self.send_json(app.read(lambda c: api.history_view(c, days)))
                 elif url.path == "/api/notes":
                     self.send_json(self.notes_dir(query.get("dir") or ""))
+                elif url.path == "/api/notes/folders":
+                    from arvix.vault import SKIP_DIRS
+                    root = app.vault().root
+                    folders = []
+                    for base, dirs, _ in os.walk(root):
+                        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS
+                                         and not (Path(base) / d).is_symlink())
+                        folders.extend(str((Path(base) / d).relative_to(root)) for d in dirs)
+                    self.send_json({"folders": sorted(folders)})
                 elif url.path == "/api/note":
                     app.vault()
                     self.send_json(app.read(lambda c: api.note_view(c, query.get("path") or "")))
@@ -328,6 +341,12 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
                     job = api.react(message, emoji)  # неизвестная реакция — 400 сразу, не в очереди
                     app.hub.post(job, label="думаю" if Core.reaction_key(emoji) in Core.CONFUSED else "")
                     self.send_json({"queued": True}, HTTPStatus.ACCEPTED)
+                elif parts == ["draft"]:  # черновик чата: последний по времени правки побеждает (Core.set_chat_draft)
+                    body = self.body_json()
+                    if not isinstance(body.get("text", ""), str):
+                        raise ArvixError("Черновик — это текст")
+                    app.hub.post(api.chat_draft(body.get("text"), body.get("at")))
+                    self.send_json({"queued": True}, HTTPStatus.ACCEPTED)
                 elif parts == ["seen"]:
                     app.hub.post(api.seen(reply_id(self.body_json().get("upto"))))
                     self.send_json({"queued": True}, HTTPStatus.ACCEPTED)
@@ -406,6 +425,10 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
                         if not isinstance(text, str) or len(text.encode()) > 2_000_000:
                             raise ArvixError("Нет текста заметки")
                         self.send_json(app.hub.call(api.note_save(str(body.get("path") or ""), text, body.get("sha") or None)))
+                    elif parts == ["note", "delete"]:
+                        self.send_json(app.hub.call(api.note_delete(str(body.get("path") or ""), str(body.get("sha") or ""))))
+                    elif parts == ["note", "move"] and isinstance(body.get("dir"), str):
+                        self.send_json(app.hub.call(api.note_move(str(body.get("path") or ""), body["dir"].strip(), str(body.get("sha") or ""))))
                     elif parts == ["note", "new"]:
                         self.send_json(app.hub.call(api.note_create(str(body.get("dir") or ""), str(body.get("name") or ""))))
                     elif parts == ["note", "link"]:

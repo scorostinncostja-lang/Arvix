@@ -7,7 +7,7 @@ Arvix работает прямо в структуре хранилища (це
 - в чужой заметке обновляется только неизменённый фрагмент, сохранённый в журнале;
 - перезаписать целиком — только свою заметку, которую человек с тех пор не менял
   (сверка хэша), либо по явному согласию (force); перед перезаписью — бэкап;
-- удалять Arvix не умеет вообще;
+- удаление человеком — в корзину, с проверкой версии; модель не может удалять;
 - человек правит свои заметки из приложения (save): запись только если файл не менялся
   с момента открытия (сверка хэша), иначе — конфликт с обеими версиями, без молчаливой потери.
 
@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-SKIP_DIRS = {".obsidian", ".trash", ".git", "node_modules", "Cache"}
+SKIP_DIRS = {".arvix-deletions",".obsidian", ".trash", ".git", "node_modules", "Cache"}
 TEMPLATE_DIR_NAMES = ("templates", "template", "шаблоны")
 MAX_READ_BYTES = 200_000
 ASSET_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
@@ -302,7 +302,7 @@ class Vault:
     def files(self) -> list[Path]:
         out = []
         for path in self.root.rglob("*.md"):
-            if not any(part in SKIP_DIRS for part in path.relative_to(self.root).parts):
+            if path.is_file() and not path.is_symlink() and not any(part in SKIP_DIRS for part in path.relative_to(self.root).parts):
                 out.append(path)
         return sorted(out)
 
@@ -344,6 +344,23 @@ class Vault:
             })
         results.sort(key=lambda r: r["score"], reverse=True)
         return results[:limit]
+
+    def review_text(self, budget: int = 170_000) -> str:
+        """One explicit vault-wide review. Keep whole notes whenever they fit."""
+        files = sorted(self.files(), key=lambda p: p.stat().st_size)
+        parts = []
+        left = budget
+        for index, path in enumerate(files):
+            header = self.rel(path) + "\n"
+            share = max(0, left // (len(files) - index) - len(header) - 6)
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                text = stream.read(share + 1)
+            part = header + (text if len(text) <= share else text[:share] + " […]")
+            parts.append(part)
+            left -= len(part) + 2
+            if left <= 0:
+                break
+        return f"Заметок в хранилище: {len(files)}, включено: {len(parts)}. […] обозначает сокращение.\n" + "\n\n".join(parts)
 
     def overview(self, limit: int = 400) -> dict[str, Any]:
         """Карта хранилища: папки и каждая заметка с заголовком и полями — чтобы Arvix
