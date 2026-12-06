@@ -84,7 +84,7 @@ telegram/bot.py      Bot.handle → владелец? (owner_id) → core.refres
 - Модель никогда не пишет в базу сама. Её «руки» — `ACTION_TYPES` в боте и `TOOLS` в MCP; оба идут через `Core`.
 
 Проактив (без ИИ, кроме разбора и ретро): `telegram/scheduler.py:Scheduler.tick` → `brief`, `reminders`, `midday`,
-`initiative`, `bedtime`, `debrief`, `retro`… Каждое сообщение отправляется один раз: ключ `message_out.key` и `_once`
+`initiative`, `practice` (практика дня, D69), `returns` (вернуться после паузы и перерыва), `bedtime`, `debrief`, `retro`… Каждое сообщение отправляется один раз: ключ `message_out.key` и `_once`
 с окном опоздания. L2 (`debrief`, `retro`) — роль `analyst` в фоне, ответ человеку не ждёт его.
 
 ## 5. Карта модулей
@@ -102,6 +102,8 @@ telegram/bot.py      Bot.handle → владелец? (owner_id) → core.refres
 | `checks.py`, `safety.py` | L0 | проверки ввода («не верит на слово»), safety-маркеры |
 | `initiative.py` | L0 | D59: когда Arvix пишет первым |
 | `guide.py`, `tools.py` | L0/L1 | D62: шаги «сделай → инструмент → минуты», список инструментов человека |
+| `learning_focus.py`, `study_course.py`, `worksheet.py`, `pace.py` | L0/L1 | учебный навигатор (D65), практикум (D67), печатный лист, темп целей |
+| `practices.py`, `thinking.py` | L0 | D69: практики мышления и мыслители (данные), привычки по одной, практика дня, пауза и перерыв, калибровка прогнозов, «Мой метод» |
 | `interview.py` | L0 | вопросы знакомства и их порядок |
 | `memory.py`, `graph.py` | L0 | факты памяти, поиск по основам слов, граф заметок |
 | `ink.py` | IO/L1 | D66: конспект от руки — штрихи и PNG страниц в хранилище, расшифровка головой в фоне (`prepare` → `ask` → `apply`) |
@@ -112,6 +114,7 @@ telegram/bot.py      Bot.handle → владелец? (owner_id) → core.refres
 | `telegram/bot.py` | IO | весь диалог: входящие, кнопки, таймер, ожидания, `converse` |
 | `telegram/scheduler.py` | L0 | проактив по часам |
 | `telegram/templates.py`, `fmt.py`, `api.py`, `daemon.py` | IO | тексты L0, разметка, Bot API, главный цикл |
+| `telegram/practice.py` | IO | D69: практики мышления в Telegram — ожидания ответа, кнопки `th:…`, /think, /dump, слова «подумаю сам над …» |
 | `web/server.py`, `api.py`, `auth.py`, `hub.py` | IO | HTTP приложения, проверка initData/токена, одна очередь |
 | `web/static/` | IO | Mini App/PWA: `app.js`, `app.css`, `sw.js` (кэш оболочки) |
 | `mcp_server.py`, `hooks.py`, `statusline.py` | IO | Claude Code и Desktop |
@@ -128,6 +131,19 @@ telegram/bot.py      Bot.handle → владелец? (owner_id) → core.refres
 Учебный навигатор (D65): `learning_focus.py` — тема по названию задачи, итог «X из Y + ошибки», лестница повторений
 (`LADDER`), повтор в план, разбор по кнопке. Вход — `web/api.py:study`. Событие `study_focus_step` несёт только изменённые
 поля темы, свёртка сливает их и копит `history`. Номер шага занятия — в `localStorage` браузера, не в журнале.
+Урок в Telegram (`/learn`, «научи меня …») — `Bot.lesson_topic`, живёт до смены дня; `/worksheet` — A4 PDF (`worksheet.py`),
+`/pace` — совместный темп целей против бюджета (`pace.py`). `State.note_blocks` восстанавливает снимки фрагментов из
+`note_written.block_snapshot`, чтобы обновлять Markdown без скрытых границ.
+
+Практикум (D67) — `study_course.py` и `/api/study-course`. Главный поток фиксирует попытку и готовит снимок задания. Поток
+`WebApp.run_course` читает источники и обращается к копии головы. Результат возвращается через Hub и применяется только для
+текущего токена задания.
+
+Мышление (D69): `practices.py` — только данные (`KINDS`, `PROGRAM`, `THINKERS`), его читает и свёртка, поэтому в нём нет
+импорта ядра. `thinking.py` — операции (`start`, `answer`, `pause`, `close`, `set_habit`, правила метода) через `Core.tx/emit`,
+выбор практики дня (`pick` — только по поводу из журнала), перерыв после фокуса (`runtime.break`, как таймер), строки контекста
+и `handle` для `POST /api/thinking`. Telegram — `telegram/practice.py`, планировщик — `Scheduler.returns` и `Scheduler.practice`.
+В `web/api.py` модуль импортирован как `practices_mod`: параметр `thinking` у `state_view` — метка «думаю», а не модуль.
 
 ## 6. Инварианты и кто их держит
 
@@ -137,7 +153,8 @@ telegram/bot.py      Bot.handle → владелец? (owner_id) → core.refres
 | Запись только через `Core.emit()` в `Core.tx()` | ревью; в `bot.py`/`web/`/`mcp_server.py` нет SQL | — (следи сам) |
 | Нет имён моделей в коде | `defaults.toml [roles.*]` | `test_prompt_safety.test_no_model_names_in_code` |
 | В 🟥 и без ментора нет жёстких блоков в промпте | `prompt.is_gentle`, `tone_block`, `fewshot(gentle=…)` | `tests/test_prompt_safety.py` |
-| Нет игры (XP, HP, уровни, серии) | D41 | `tests/test_no_game.py` |
+| Нет игры (XP, HP, уровни, серии) | D41 | `tests/test_no_game.py`, `tests/test_thinking.py` (привычки — факты «N из 7 дн») |
+| Практика дня — только по поводу из журнала, раз в день; новая привычка — когда прошлые держатся | `thinking.pick`, `thinking.habit_offer` | `tests/test_thinking.py` |
 | Отвечаем только владельцу | `Bot.handle`, `web/auth.py` | `test_strangers_are_ignored`, `tests/test_web_is_user.py` |
 | Сгенерированные файлы свежие | `scripts/build_assets.py` | `build_assets.py --check` и тест |
 | `:hover` только под `(min-width: 900px) and (hover: hover)` | `app.css` | `test_laptop.test_hover_styles_only_for_a_real_pointer` |
@@ -182,7 +199,3 @@ telegram/bot.py      Bot.handle → владелец? (owner_id) → core.refres
 Кто где работает, префиксы веток, номера `D<N>` и горячие файлы — [AGENTS.md](AGENTS.md) §1 и §5.
 Большую задачу ведут по плану в `plans/` ([PLANS.md](PLANS.md)) — так её может продолжить второй агент.
 Поменял карту (новый модуль, процесс, точка входа, инвариант) — обнови этот файл в том же PR.
-
-В учебном режиме `telegram/bot.py` обрабатывает `/learn`, `/worksheet` и `/pace`. `worksheet.py` формирует A4 PDF, `pace.py` сравнивает совместный темп целей с бюджетом. `State.note_blocks` восстанавливает короткие снимки фрагментов из `note_written.block_snapshot`, чтобы обновлять Markdown без скрытых границ.
-
-Практикум (D67) — `study_course.py` и `/api/study-course`. Главный поток фиксирует попытку и готовит снимок задания. Поток `WebApp.run_course` читает источники и обращается к копии головы. Результат возвращается через Hub и применяется только для текущего токена задания. Цели и задачи курса используют обычные операции Core, текстовые PDF — Cairo и pdftotext.

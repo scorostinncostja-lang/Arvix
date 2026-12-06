@@ -40,7 +40,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from arvix import __version__, study_course
+from arvix import __version__, study_course, thinking
 from arvix.config import Config
 from arvix.core import ArvixError, Core, NoteConflict
 from arvix.store import Store
@@ -228,6 +228,8 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
             try:
                 if url.path == "/api/state":
                     self.send_json(app.read(lambda c: api.state_view(c, thinking=app.hub.busy)) | {"app_version": __version__})
+                elif url.path == "/api/thinking":
+                    self.send_json(app.read(lambda core: {**thinking.view(core), "break": thinking.break_view(core)}))
                 elif url.path == "/api/study-course":
                     title = study_course.title_of(query.get("topic"))
                     self.send_json(app.read(lambda c: study_course.view(c, title, suggestions=query.get("sources") == "1")))
@@ -374,6 +376,8 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
                     self.send_json(app.hub.call(api.focus_note(int(body.get("event")), str(body.get("note") or ""))))
                 elif len(parts) == 2 and parts[0] == "focus":
                     self.send_json(app.hub.call(api.focus_op(parts[1])))
+                elif parts == ["thinking"]:
+                    self.send_json(app.hub.call(api.thinking_op(self.body_json())))
                 elif parts == ["capture"]:
                     text = str(self.body_json().get("text") or "").strip()
                     if not text:

@@ -21,7 +21,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-from arvix import action_intent, guide, interview, learning_focus, load, rules, safety, tools, weather
+from arvix import action_intent, guide, interview, learning_focus, load, rules, safety, thinking, tools, weather
 from arvix.memory import Memory, export_transcripts
 from arvix.brain import (
     DEBRIEF_SCHEMA,
@@ -43,7 +43,7 @@ from arvix.core import ArvixError, Core, is_goodnight, parse_sleep_text
 from arvix.prompt import constitution, voice_prompt
 from arvix.stt import STT, STTError
 from arvix.tts import TTS, TTSError
-from arvix.telegram import fmt
+from arvix.telegram import fmt, practice
 from arvix.telegram import templates as tpl
 from arvix.telegram.api import TelegramAPI, TelegramError
 
@@ -62,6 +62,7 @@ LESSON_RULES = """Режим обучения. Используй историю
 
 log = logging.getLogger("arvix.telegram")
 AWAIT = "tg_await"
+LESSON_AT = "lesson_at"  # когда начато занятие /learn: режим живёт до смены дня, а не вечно
 LAST_TEXT = "tg_last_text"
 PANEL = "tg_panel"
 FOCUS = "focus"
@@ -77,6 +78,13 @@ ANALYST_RULES = """<analyst>
 Если значимого паттерна нет — так и скажи. Это нормально.
 Периоды с safety_flag не разбираются на эффективность.
 </analyst>"""
+METHOD_RULES = """<method>
+Блок «Мышление за неделю» — что человек делал руками: практики, ответы, итоги проверок, точность прогнозов.
+method — не больше ОДНОГО правила в его личный метод учёбы и мышления, только если журнал недели это доказывает:
+что делать, когда и почему (например: «трудную задачу — 15 минут сам, потом пауза: после паузы 3 из 4 решены»).
+evidence — id событий (#N) из ленты или блока. Нет доказательства или правило уже есть в МОЙ МЕТОД — method не заполняй.
+Не предлагай «стиль обучения», ритуалы списком и правила о количестве заметок.
+</method>"""
 EXTRACT_RULES = """<extract>
 Разложи ответы интервью на структуру через actions:
 set_goal (title, why — обязательно, kind: dream|main|yearly|quarterly|milestone, deadline ГГГГ-ММ-ДД если есть),
@@ -520,7 +528,7 @@ class Bot:
                 return  # повтор, отправленный, пока бот был без сети
             self.converse(text, voice=voice)
             return
-        if self.core.store.kv_get("lesson_topic") and re.match(r"итог занятия\b", text, re.I):
+        if self.lesson_topic() and re.match(r"итог занятия\b", text, re.I):
             self.cmd_result(re.sub(r"^итог занятия[:\s]*", "", text, flags=re.I))
             return
         if sheet := re.fullmatch(r"(?:дай|сделай|пришли)\s+(?:мне\s+)?(?:pdf|пдф)(?:\s+по теме\s+(.+))?[.!]?", text, re.I | re.S):
@@ -535,7 +543,9 @@ class Bot:
         if entry := re.fullmatch(r"(?:научи меня|хочу научиться|хочу подготовиться к|начнём занятие по теме)\s+(.+)", text, re.I | re.S):
             self.cmd_learn(entry[1])
             return
-        if (waiting and waiting.get("kind") in {"report", "partial", "fail_reason", "focus_note"}
+        if practice.text_trigger(self, text):  # «подумаю сам над …», «выгрузи голову» (D69) — словами, без команд
+            return
+        if (waiting and waiting.get("kind") in {"report", "partial", "fail_reason", "focus_note", "practice"}
                 and action_intent.asks_for_conversation(text)):
             self.converse(text, voice=voice)
             return
@@ -614,6 +624,8 @@ class Bot:
                     self.quick_add(fields)
                 else:  # без времени — пусть голова подберёт окно по контексту
                     self.converse(f"Добавь задачу: {text}")
+            elif kind == "practice":
+                return practice.on_answer(self, waiting, text)
             elif kind == "focus_note":
                 if text.rstrip().endswith("?") or len(text) > 500:
                     self.await_clear()
@@ -790,6 +802,8 @@ class Bot:
                           "и я дам шаги в твоих инструментах.")
             elif kind == "z":
                 self.on_sleep_button(rest)
+            elif kind == "th":
+                practice.on_button(self, rest)
         except ArvixError as exc:
             self.send(f"Отказ: {exc}")
 
@@ -1028,6 +1042,7 @@ class Bot:
             task = self.focus_target()
         if task is not None and task.status == "planned":
             self.core.start_task(task.id, source=source)
+        thinking.end_break(self.core)  # новый фокус — перерыв кончился сам
         now = self.core.now()
         state = {"until": (now + timedelta(minutes=minutes)).isoformat(), "started": now.isoformat(), "minutes": minutes,
                  "task_id": task.id if task else None, "topic": (topic or "").strip()[:120] or None, "left": minutes,
@@ -1122,6 +1137,7 @@ class Bot:
             return None
         task = self.core.log_focus(active, task_ref=task_id, topic=state.get("topic"), source=source)
         event_id = self.core.state.last_event_id
+        thinking.start_break(self.core, active, task_id=task_id, topic=state.get("topic"))  # D69: перерыв и «вернись»
         if not quiet:
             self.ask_focus_note(active, task.title if task else state.get("topic"))
         return event_id
@@ -1152,6 +1168,7 @@ class Bot:
         # Заметку «что успел» человек добавит в приложении, у сессии в «Сегодня».
         task_id = state.get("task_id") if state.get("task_id") in self.core.state.tasks else None
         self.core.log_focus(minutes, task_ref=task_id, topic=state.get("topic"), source="l0")
+        thinking.start_break(self.core, minutes, task_id=task_id, topic=state.get("topic"))  # D69: перерыв и «вернись»
         self.refresh_panel()
 
     # --- «Как сделать» (D62): шаги в инструментах человека ------------------------------------
@@ -1191,7 +1208,7 @@ class Bot:
             except ArvixError as exc:
                 log.info("шаги к блоку не собраны: %s", exc)
                 return False
-        self.send_rich(guide.render(task.guide, task, lead=tpl.reminder_start(task)), key=key)
+        self.send_rich(guide.render(task.guide, task, lead=tpl.reminder_start(task) + thinking.block_cue(self.core, task)), key=key)
         return True
 
     def propose_schedule(self, wishes: str = "") -> None:
@@ -1381,7 +1398,7 @@ class Bot:
             # Звонка в приложении больше нет (D52) — озвучивать ответ целиком некому.
             extra += ("\n<dictated>Человек надиктовал это голосом; распознавание могло исказить слова — понимай по смыслу. "
                       "Ответ он прочитает текстом: обычный ответ по правилам канала, не пересказ для слуха.</dictated>")
-        lesson = core.store.kv_get("lesson_topic") if core.state.mentor_enabled and core.effective_mode() != "red" else None
+        lesson = self.lesson_topic() if core.state.mentor_enabled and core.effective_mode() != "red" else None
         if lesson:
             extra += "\n" + LESSON_RULES + "\nТема занятия: " + lesson
             prior = core.state.study_focus.get(learning_focus.topic_key(lesson)) or {}
@@ -1513,6 +1530,8 @@ class Bot:
                     self.send_app_link()
                 elif kind == "install_app":
                     self.send_install()
+                elif kind == "think":
+                    practice.cmd_think(self, action.get("text") or action.get("title") or text)
             except ArvixError as exc:
                 self.send(f"Не вышло: {exc}")
             except Exception:  # noqa: BLE001 — сбой действия не должен ронять уже отправленный ответ
@@ -1690,8 +1709,10 @@ class Bot:
         """Недельное ретро (L2): аналитик ищет паттерны, директивы без evidence отбрасывает код."""
         core = self.core
         result = self.brain.ask(
-            system=self.analyst_system("<task>Недельное ретро: паттерны, квоты, бюджет, коррекция плана. message — для человека голосом Arvix; directives — 1–5, каждая с evidence.</task>"),
-            prompt="Лента событий за 7 дней:\n" + "\n".join(core.events_feed(days=7)) + f"\n\nКонтекст:\n{build_context(core)}",
+            system=self.analyst_system("<task>Недельное ретро: паттерны, квоты, бюджет, коррекция плана. message — для человека голосом Arvix; directives — 1–5, каждая с evidence.</task>\n"
+                                       + METHOD_RULES),
+            prompt="Лента событий за 7 дней:\n" + "\n".join(core.events_feed(days=7)) + f"\n\nКонтекст:\n{build_context(core)}"
+                   + "\n\nМышление за неделю (D69):\n" + thinking.retro_block(core),
             schema=RETRO_SCHEMA, role="analyst",
         )
         if result is None:
@@ -1711,7 +1732,22 @@ class Bot:
                 rejected += 1
         message = clip(result.get("message", ""), 900) + f"\n\nДиректив принято: {accepted}" + (f", отклонено без доказательств: {rejected}" if rejected else "")
         self.send("📊 Ретро недели\n\n" + message, key=f"retro:{core.today().isoformat()}")
+        self.propose_method(result.get("method"))
         return True
+
+    def propose_method(self, raw: Any) -> None:
+        """Одно правило в «Мой метод» от ретро (D69): только с доказательством из журнала, решает человек кнопкой."""
+        if not isinstance(raw, dict) or not str(raw.get("text") or "").strip():
+            return
+        try:
+            rid = thinking.propose_rule(self.core, raw.get("text"), raw.get("why") or "", raw.get("evidence") or [])
+        except ArvixError as exc:
+            log.info("правило метода не предложено: %s", exc)
+            return
+        rule = self.core.state.method_rules[rid]
+        self.send_rich(f"🧭 **Предлагаю правило в твой метод:** {rule['text']}\nПочему: {rule['why'] or 'по журналу недели'} "
+                       f"(события {', '.join('#' + str(i) for i in rule['evidence'][:5])}).\nБерём?",
+                       [[("Берём", f"th:mr:{rid}:yes"), ("Не надо", f"th:mr:{rid}:no")]])
 
     # --- команды -------------------------------------------------------------------
 
@@ -1817,9 +1853,33 @@ class Bot:
             return
         self.send(estimate(self.core, rest))
 
+    def lesson_topic(self) -> str | None:
+        """Тема занятия /learn — до смены дня. Режим урока сужает действия головы (заметки, отчёты), поэтому
+        забытое «научи меня …» не должно неделями блокировать обычный разговор."""
+        topic = self.core.store.kv_get("lesson_topic")
+        if not topic:
+            return None
+        started = float(self.core.store.kv_get(LESSON_AT) or 0)
+        if started < self.core.day_boundary().timestamp():
+            self.end_lesson()
+            return None
+        return topic
+
+    def end_lesson(self) -> None:
+        self.core.store.kv_del("lesson_topic")
+        self.core.store.kv_del(LESSON_AT)
+
+    def cmd_think(self, rest: str) -> None:
+        """«Сам → пауза → вернись» (D69): /think задача — первая мысль, пауза, возврат по напоминанию."""
+        practice.cmd_think(self, rest)
+
+    def cmd_dump(self, rest: str) -> None:
+        """Выгрузка головы (D69): всё, что крутится, — в Inbox и в журнал мышления."""
+        practice.cmd_dump(self, rest)
+
     def cmd_learn(self, rest: str) -> None:
         if rest.casefold() in {"off", "стоп", "выкл"}:
-            self.core.store.kv_del("lesson_topic")
+            self.end_lesson()
             self.send("Занятие завершено.")
             return
         if not self.core.state.mentor_enabled or self.core.effective_mode() == "red":
@@ -1830,10 +1890,11 @@ class Bot:
             return
         self.await_clear()
         self.core.store.kv_set("lesson_topic", rest[:160])
+        self.core.store.kv_set(LESSON_AT, self.core.now().timestamp())
         self.converse("Начнём занятие по теме: " + rest[:160])
 
     def cmd_result(self, rest: str) -> None:
-        topic = self.core.store.kv_get("lesson_topic")
+        topic = self.lesson_topic()
         if not topic or not self.core.state.mentor_enabled or self.core.effective_mode() == "red":
             self.send("Для записи результата нужно активное занятие.")
             return
@@ -1854,7 +1915,7 @@ class Bot:
         if not self.core.state.mentor_enabled or self.core.effective_mode() == "red":
             self.send("Сейчас действует мягкий режим. Лист практики можно запросить позже.")
             return
-        topic = (rest or self.core.store.kv_get("lesson_topic") or "").strip()[:160]
+        topic = (rest or self.lesson_topic() or "").strip()[:160]
         if not topic or self.channel != "telegram":
             self.send("Для печатного листа напиши в Telegram /worksheet и тему.")
             return
