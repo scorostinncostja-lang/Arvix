@@ -3,6 +3,11 @@
 Only Markdown notes are moved. Attachments can be shared and remain intact.
 Receipts travel between devices, applied markers do not. Modified replicas are
 preserved as conflict notes instead of silently deleted or resurrected.
+
+Notes moved or deleted outside Arvix (in Obsidian itself) leave no receipt, and the next
+rsync used to bring the old path back — a duplicate after every move. Each replica keeps a
+private manifest of what existed after the last sync; `detect` turns notes that vanished
+since then into ordinary receipts, so the other side removes its copy instead of returning it.
 """
 import json
 import os
@@ -12,6 +17,10 @@ from pathlib import Path
 from arvix.vault import Vault, VaultConflict, VaultError, sha
 
 RECEIPTS = '.arvix-deletions'
+MANIFEST = RECEIPTS + '/applied/manifest.json'  # applied/ never leaves this replica
+# More notes vanished at once than this — a broken mount or a half-copied vault, not a person
+# deleting notes: stop the sync instead of spreading the loss to the other replica.
+MASS_LOSS = 20
 
 
 def private_dir(root, rel):
@@ -119,7 +128,76 @@ def apply_receipts(root):
     return results
 
 
+def snapshot(vault):
+    """{path: sha} of every note in the replica, service folders excluded."""
+    out = {}
+    for path in vault.files():
+        try:
+            out[vault.rel(path)] = sha(path.read_bytes().decode('utf-8', errors='replace'))
+        except OSError:
+            continue
+    return out
+
+
+def remember(root):
+    """After a successful sync: what this replica holds now is the base for the next `detect`."""
+    vault = Vault(Path(root))
+    private_dir(vault.root, RECEIPTS + '/applied')
+    notes = snapshot(vault)
+    target = vault.root / MANIFEST
+    tmp = target.with_suffix('.tmp')
+    tmp.write_text(json.dumps(notes, ensure_ascii=False), encoding='utf-8')
+    tmp.replace(target)
+    return len(notes)
+
+
+def detect(root):
+    """Notes present after the last sync and gone now were moved or deleted here by hand:
+    write a receipt for each, as `move`/`delete` would have. No manifest yet — nothing to compare."""
+    vault = Vault(Path(root))
+    manifest = vault.root / MANIFEST
+    if not manifest.is_file():
+        return []
+    before = json.loads(manifest.read_text(encoding='utf-8'))
+    now = snapshot(vault)
+    gone = sorted(set(before) - set(now))
+    fresh = {path: digest for path, digest in now.items() if path not in before}
+    lost = [rel for rel in gone if before[rel] not in fresh.values()]  # moved notes are not lost
+    if len(lost) > max(MASS_LOSS, len(before) // 5):
+        raise VaultError(f'Пропало {len(lost)} заметок из {len(before)} сразу — синхронизация остановлена, проверь хранилище')
+    folder = private_dir(vault.root, RECEIPTS)
+    applied = private_dir(vault.root, RECEIPTS + '/applied')
+    pending = set()
+    for receipt in folder.glob('*.json'):  # already covered by Arvix's own move/delete
+        try:
+            data = json.loads(receipt.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        pending.add((data.get('path'), data.get('sha')))
+    receipts = []
+    for rel in gone:
+        if (rel, before[rel]) in pending:
+            continue
+        ident = uuid.uuid4().hex
+        receipt = {'id': ident, 'path': rel, 'sha': before[rel], 'manual': True}
+        moved = [path for path, digest in fresh.items() if digest == before[rel]]
+        if moved:
+            receipt['destination'] = min(moved, key=lambda p: (Path(p).name != Path(rel).name, p))
+        tmp = folder / (ident + '.tmp')
+        tmp.write_text(json.dumps(receipt, ensure_ascii=False), encoding='utf-8')
+        tmp.replace(folder / (ident + '.json'))
+        (applied / ident).touch()
+        receipts.append(receipt)
+    return receipts
+
+
 if __name__ == '__main__':
     import sys
-    result = apply_receipts(sys.argv[1])
-    print(json.dumps({'applied': len(result), 'conflicts': sum(r['conflict'] for r in result)}))
+    command = sys.argv[2] if len(sys.argv) > 2 else 'apply'
+    if command == 'detect':
+        print(json.dumps({'detected': len(detect(sys.argv[1]))}))
+    elif command == 'remember':
+        print(json.dumps({'remembered': remember(sys.argv[1])}))
+    else:
+        result = apply_receipts(sys.argv[1])
+        print(json.dumps({'applied': len(result), 'conflicts': sum(r['conflict'] for r in result)}))

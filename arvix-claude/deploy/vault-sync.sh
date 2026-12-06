@@ -19,11 +19,19 @@ SSH=(ssh -o BatchMode=yes -o ConnectTimeout=15 "$HOST")
 "${SSH[@]}" 'mkdir -p ~/vault/.arvix-deletions'
 mkdir -p "$VAULT/.arvix-deletions"
 OPTS=(-au --timeout=60 -e 'ssh -o BatchMode=yes -o ConnectTimeout=15')
+REMOTE_PY='PYTHONPATH="$HOME/.local/share/arvix/app" python3 -m arvix.note_trash "$HOME/vault"'
+# Moves and deletions made in Obsidian itself leave no receipt; without this step rsync
+# brings the old path back and every move ends with a duplicate.
+PYTHONPATH="$APP" python3 -m arvix.note_trash "$VAULT" detect
+"${SSH[@]}" "$REMOTE_PY detect"
 rsync "${OPTS[@]}" --exclude applied "$HOST:vault/.arvix-deletions/" "$VAULT/.arvix-deletions/"
 rsync "${OPTS[@]}" --exclude applied "$VAULT/.arvix-deletions/" "$HOST:vault/.arvix-deletions/"
 PYTHONPATH="$APP" python3 -m arvix.note_trash "$VAULT"
-"${SSH[@]}" 'PYTHONPATH="$HOME/.local/share/arvix/app" python3 -m arvix.note_trash "$HOME/vault"'
+"${SSH[@]}" "$REMOTE_PY"
 OPTS+=(--exclude '.trash' --exclude '.arvix-deletions' --exclude 'Cache' --exclude '.obsidian/workspace*')
 rsync "${OPTS[@]}" "$HOST:vault/" "$VAULT/"
 rsync "${OPTS[@]}" "$VAULT/" "$HOST:vault/"
+# Both replicas now hold the same notes: that is the base for the next detect.
+PYTHONPATH="$APP" python3 -m arvix.note_trash "$VAULT" remember
+"${SSH[@]}" "$REMOTE_PY remember"
 echo "vault synchronized"

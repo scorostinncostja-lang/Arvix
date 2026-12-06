@@ -86,7 +86,7 @@ def fewshot(*, gentle: bool, only: str = "all") -> str:
 
 
 def voice_prompt(core: Any, *, channel: str = "telegram", message: str = "", history: list[str] | None = None,
-                 extra: str = "") -> tuple[str, str]:
+                 extra: str = "", fresh_audit: bool = True) -> tuple[str, str]:
     """Промпт L1 для головы (один вызов claude -p на сообщение) — парой (system, запрос).
 
     system — только статичное: в одном режиме он байт в байт тот же, и провайдер берёт его
@@ -102,7 +102,7 @@ def voice_prompt(core: Any, *, channel: str = "telegram", message: str = "", his
         address_block(st.profile),
         tone_block(st.mode, st.mentor_enabled),
     ]
-    dynamic = ["<context>\n" + build_context(core, message=message, gentle=gentle) + "\n</context>"]
+    dynamic = ["<context>\n" + build_context(core, message=message, gentle=gentle, fresh_audit=fresh_audit) + "\n</context>"]
     if history:
         dynamic.append("<history>\n" + "\n".join(history) + "\n</history>")
     if extra:
@@ -113,7 +113,7 @@ def voice_prompt(core: Any, *, channel: str = "telegram", message: str = "", his
 
 def system_prompt(core: Any, *, channel: str = "telegram", message: str = "", history: list[str] | None = None, extra: str = "") -> str:
     """Весь промпт L1 одним текстом — для CLI, разбора и проверок правила №5."""
-    return "\n\n".join(voice_prompt(core, channel=channel, message=message, history=history, extra=extra))
+    return "\n\n".join(voice_prompt(core, channel=channel, message=message, history=history, extra=extra, fresh_audit=False))
 
 
 def hook_context(core: Any) -> str:

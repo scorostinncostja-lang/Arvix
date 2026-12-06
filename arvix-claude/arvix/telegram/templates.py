@@ -314,7 +314,8 @@ def brief(core: Any) -> str:
     status = core.interview_status()
     left = status["total"] - status["answered"] - len(st.interview_skipped)
     if left > 0:
-        lines.append(f"Знакомство: осталось {left} вопросов — /onboard.")
+        word = "вопрос" if left % 10 == 1 and left % 100 != 11 else "вопроса" if 2 <= left % 10 <= 4 and not 12 <= left % 100 <= 14 else "вопросов"
+        lines.append(f"Знакомство: осталось {left} {word} — /onboard.")
     if today.weekday() == 0:
         budget = core.budget()
         lines.append(f"Нагрузка недели: {hm(budget['week_min'])}, из них глубокой {hm(budget['deep_min'])}." + (f" {budget['reason']}." if budget.get("reason") else ""))
