@@ -100,6 +100,7 @@ telegram/bot.py      Bot.handle → владелец? (owner_id) → core.refres
 | `daily.py` | L0 | `catch_up`, `close_day`, `materialize`, пересмотр нагрузки |
 | `load.py` | L0 | автонагрузка: множители, недельная нагрузка |
 | `checks.py`, `safety.py` | L0 | проверки ввода («не верит на слово»), safety-маркеры |
+| `action_intent.py` | L0 | какие actions головы разрешает текущая реплика: прямая («поставь») или вежливая («можешь поставить») просьба, «напомни» → `add_task`; запреты и «просто помоги» |
 | `initiative.py` | L0 | D59: когда Arvix пишет первым |
 | `guide.py`, `tools.py` | L0/L1 | D62: шаги «сделай → инструмент → минуты», список инструментов человека |
 | `learning_focus.py`, `study_course.py`, `worksheet.py`, `pace.py` | L0/L1 | учебный навигатор (D65), практикум (D67), печатный лист, темп целей |
@@ -108,7 +109,7 @@ telegram/bot.py      Bot.handle → владелец? (owner_id) → core.refres
 | `memory.py`, `graph.py` | L0 | факты памяти, поиск по основам слов, граф заметок |
 | `ink.py` | IO/L1 | D66: конспект от руки — штрихи и PNG страниц в хранилище, расшифровка головой в фоне (`prepare` → `ask` → `apply`) |
 | `vault.py`, `daily_note.py`, `export.py`, `files.py` | IO | Obsidian: безопасная запись заметок, заметка дня, экспорт, файлы |
-| `context.py` | L1 | контекст-пакет для головы (числа из `Core`, модель их только читает) |
+| `context.py` | L1 | контекст-пакет для головы (числа из `Core`, модель их только читает); `agenda` — ПОВЕСТКА «главное сейчас» |
 | `prompt.py` | L1 | системный промпт из `constitution/` + `fewshot.json`; мягкий режим; генерация стиля |
 | `brain.py` | L1/L2 | `Brain.ask` (claude -p), схемы ответов, `ACTION_TYPES`, `apply_actions` |
 | `telegram/bot.py` | IO | весь диалог: входящие, кнопки, таймер, ожидания, `converse` |
@@ -204,7 +205,7 @@ telegram/bot.py      Bot.handle → владелец? (owner_id) → core.refres
 
 - `routing.py`: выбор роли/усилия без LLM, только по исходному сообщению.
 - `codex_brain.py`: изолированный exec, strict JSON, изображения и статистика; `Brain` выбирает backend по конфигу.
-- `note_trash.py`: корзина и квитанции удаления, применяется также перед двусторонним rsync.
+- `note_trash.py`: корзина и квитанции удаления, применяется также перед двусторонним rsync; `detect`/`remember` — квитанции на перемещения и удаления, сделанные в самом Obsidian (снимок после прошлой синхронизации).
 - `scripts/arvix_app.py`: запуск приложения ноутбука с одноразовой SSH-привязкой.
 - `Scheduler.plan_check`: один запрос о пустом плане в день; шаблоны материализуются `daily.py`.
 - `telegram/daemon.py`: допускает отключённый Telegram, используя SinkAPI для веб-приложения.

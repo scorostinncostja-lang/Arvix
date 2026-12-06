@@ -19,6 +19,7 @@ import time
 from contextlib import contextmanager
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from arvix import action_intent, guide, interview, learning_focus, load, rules, safety, thinking, tools, weather
@@ -38,7 +39,7 @@ from arvix.brain import (
     gentle_violation,
     has_source,
 )
-from arvix.context import build_context, end_time, hm, task_line
+from arvix.context import agenda, build_context, end_time, hm, task_line
 from arvix.core import ArvixError, Core, is_goodnight, parse_sleep_text
 from arvix.prompt import constitution, voice_prompt
 from arvix.stt import STT, STTError
@@ -68,8 +69,10 @@ PANEL = "tg_panel"
 FOCUS = "focus"
 HISTORY = 14
 DIALOG_DAY = "dialog_day"
+SCHEDULE_SAVED = "schedule_saved_at"  # повторное «Сохранить» в первые 2 минуты — без «устарело»
 TYPING_EVERY = 4.0  # «печатает…» в Telegram гаснет через 5 с — обновляем чуть чаще
-NOTES_ASK = re.compile(r"заметк|обсидиан|obsidian|хранилищ|конспект|роадмап|роудмап|в моих|найди|поищи|записано|файл|прогресс|мо[ияих]+ цел", re.IGNORECASE)
+NOTES_ASK = re.compile(r"заметк|обсидиан|obsidian|хранилищ|конспект|роадмап|роудмап|в моих|найди|поищи|записано|файл|папк|прогресс|мо[ияих]+ цел", re.IGNORECASE)
+NOTE_BODY_CHARS = 6000  # заметка целиком в промпт: Codex на сервере работает без инструментов чтения
 ANALYST_RULES = """<analyst>
 Ты — аналитик Arvix. Ты не пересказываешь события — их видно и так.
 Ты ищешь связь, которую человек сам не замечает.
@@ -617,6 +620,8 @@ class Bot:
                 task = self.core.explain_failure(waiting["task"], text, source="telegram")
                 self.converse(f"Причина провала «{task.title}»: {text}")
             elif kind == "debrief":
+                if action_intent.is_request(text):
+                    return False  # «Напомни завтра в 10:30 …» — просьба, а не ответ на разбор; разбор ждёт дальше
                 self.await_clear()
                 self.debrief_answer(text)
             elif kind == "schedule_edit":
@@ -900,6 +905,7 @@ class Bot:
             for template in pending:
                 self.core.set_template(template["weekdays"], template["day_type"], template["blocks"], source="telegram")
             self.core.store.kv_del(PENDING)
+            self.core.store.kv_set(SCHEDULE_SAVED, self.core.now().timestamp())
             self.core.refresh()
             today = [t for t in self.core.state.tasks_on(self.core.today()) if t.is_open]
             self.send(
@@ -912,6 +918,9 @@ class Bot:
             self.await_set("schedule_edit")
             self.send("Напиши, что поменять: «в среду тренировка в 18:00», «английский утром перед школой», «меньше часов».")
         elif op == "save":
+            saved = self.core.store.kv_get(SCHEDULE_SAVED)
+            if saved and self.core.now().timestamp() - float(saved) < 120:
+                return  # та же кнопка нажата ещё раз, пока голова думала: распорядок уже сохранён, молчим
             self.send("Предложение устарело. Опиши неделю ещё раз — соберу новое.")
 
     # --- панель дня ---------------------------------------------------------------------
@@ -1388,7 +1397,7 @@ class Bot:
         в промпт. Модели не нужно три хода Grep/Read (это 20–40 с ожидания)."""
         if not self.core.cfg.vault or not NOTES_ASK.search(text):
             return ""
-        from arvix.vault import Vault
+        from arvix.vault import Vault, VaultError
 
         try:
             vault = Vault(self.core.cfg.vault, self.core.cfg.vault_paths)
@@ -1400,7 +1409,19 @@ class Bot:
         if not found:
             return ""
         rows = [f"{r['path']} — {r['heading']}: {r['snippet']}" for r in found]
-        return "<vault_hits>\nФрагменты заметок по запросу человека:\n" + "\n".join(rows) + "\n</vault_hits>"
+        block = "<vault_hits>\nФрагменты заметок по запросу человека:\n" + "\n".join(rows) + "\n</vault_hits>"
+        # Заметка, названная в сообщении («посмотри Duvet», «открой GYM Bro»), — целиком: по фрагменту голова
+        # честно говорит «сам файл не открыл» (журнал 06.12), а у Codex нет Read, чтобы открыть её самому.
+        stems = [w for w in re.findall(r"[\wё]{4,}", text.lower())]
+        named = [r for r in found if any(w[:max(4, len(w) - 2)] in Path(r["path"]).stem.lower() for w in stems)]
+        if named:
+            try:
+                body = vault.read(named[0]["path"])
+            except (OSError, VaultError):
+                return block
+            cut = "\n…(заметка длиннее, дальше — Read)" if len(body) > NOTE_BODY_CHARS else ""
+            block += f'\n<note path="{named[0]["path"]}">\n{body[:NOTE_BODY_CHARS]}{cut}\n</note>'
+        return block
 
     def recall_block(self, text: str) -> str:
         try:
@@ -1470,15 +1491,17 @@ class Bot:
         # A greeting needs current facts, not the entire tools/action catalogue and conversation archive.
         from arvix.routing import route
         if getattr(self.brain, "provider", "") == "codex" and route(text)[0] == "fast":
-            system = ("Ты Arvix, личный помощник. Ответь по-русски кратко и естественно, без давления, "
-                      "похвалы и вопросов-анкеты. Не выдумывай факты и не обещай записать данные. "
-                      "На приветствие — приветствие и, если уместно, один ближайший шаг. "
-                      "На сообщение о пробуждении не утверждай длительность сна. "
-                      "При усталости или выключенном менторе не призывай к продуктивности.")
-            tasks = [t for t in core.state.tasks_on(core.today()) if t.is_open]
-            next_task = next((t for t in tasks if t.start and t.start >= core.now().strftime("%H:%M")), None)
-            prompt = (f"Время: {core.now():%H:%M}. Режим: {core.effective_mode()}. Ментор: {core.state.mentor_enabled}. "
-                      f"Ближайшее дело: {next_task.title if next_task else 'нет запланированного'}.\nСообщение: {text}")
+            gentle = core.effective_mode() == "red" or not core.state.mentor_enabled
+            system = ("Ты Arvix, личный ментор. Ответь по-русски кратко и естественно, без похвалы и вопросов-анкеты. "
+                      "Не выдумывай факты и не обещай записать данные. На сообщение о пробуждении не утверждай длительность сна. "
+                      + ("Сегодня день восстановления: не призывай к продуктивности, не называй задачи и цифры."
+                         if gentle else
+                         "Ты ведёшь день: на приветствие — приветствие и одно главное дело из повестки с временем, "
+                         "конкретно и спокойно. Не спрашивай «чем займёмся?» — повестку знаешь ты."))
+            # Повестку считает код (context.agenda); в 🟥 и при выключенном менторе её нет — правило №5.
+            todo = [] if gentle else agenda(core)
+            prompt = (f"Время: {core.now():%H:%M}. Имя: {core.state.profile.get('name') or '—'}.\n"
+                      f"Повестка: {'; '.join(todo) if todo else 'нет'}.\nСообщение: {text}")
         # Навыки (D33): в 🟥 и при выключенном менторе — только мягкие (разговор, тревога), правило №5.
         skills = "gentle" if core.effective_mode() == "red" or not core.state.mentor_enabled else "full"
         ask = {"system": system, "schema": VOICE_SCHEMA, "vault_tools": True, "web": True, "skills": skills, "effort": effort_for(text), "message": text}

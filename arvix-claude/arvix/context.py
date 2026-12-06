@@ -11,7 +11,7 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
-from arvix import guide, rules, tools
+from arvix import guide, load, rules, tools
 from arvix.load import CHANNEL_LABELS
 
 WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
@@ -22,6 +22,8 @@ TOP_TOPICS = ("goal", "fear", "weakness", "trigger")
 
 
 LOAD_LABELS = {**CHANNEL_LABELS, "fixed": "обязательное"}
+AUDIT_SEEN = "audit_seen"  # runtime: какие строки ПРОВЕРИТЬ голова уже видела сегодня в разговоре
+GOAL_TALK = re.compile(r"цел[ьеиюя]\b|целей|приоритет|дедлайн|срок", re.IGNORECASE)
 
 
 def hm(minutes: int | None) -> str:
@@ -96,7 +98,61 @@ def _facts(state: Any, message: str, today: date | None = None, limit: int = 8) 
     return [f["fact"] for f in picked]
 
 
-def build_context(core: Any, *, message: str = "", gentle: bool | None = None) -> str:
+def agenda(core: Any) -> list[str]:
+    """Главное сейчас — считает код, не модель. На «привет» и «с чего начнём» голова ведёт отсюда,
+    а не спрашивает «чем займёмся?» (журнал 04–06.12). Пусто — значит, повестки правда нет."""
+    st = core.state
+    now = core.now()
+    today, clock = now.date(), now.strftime("%H:%M")
+    out: list[str] = []
+    tasks = sorted((t for t in st.tasks_on(today) if t.is_open), key=lambda t: t.start or "99:99")
+    if active := [t for t in tasks if t.status == "active"]:
+        out.append(f"идёт: {active[0].title}")
+    minute = now.hour * 60 + now.minute
+
+    def start_min(t: Any) -> int:
+        hours, mins = map(int, t.start.split(":")[:2])
+        return hours * 60 + mins
+
+    late = [t for t in tasks if t.status == "planned" and t.start and start_min(t) + int(t.duration_min or 0) <= minute]
+    if late:
+        out.append("время вышло, не отмечено: " + ", ".join(f"{t.start} {t.title}" for t in late[:3]) + " — спроси, как прошло")
+    if nxt := next((t for t in tasks if t.status == "planned" and t.start and t.start >= clock), None):
+        wait = start_min(nxt) - minute
+        out.append(f"следующее: {nxt.start} {nxt.title} (через {hm(wait)})")
+    if loose := [t for t in tasks if t.status == "planned" and not t.start]:
+        out.append("без времени: " + ", ".join(t.title for t in loose[:3]) + " — предложи окно")
+    if debts := st.debts():
+        oldest = min(debts, key=lambda t: t.debt_since or today)
+        out.append(f"долг: {len(debts)} — старший «{oldest.title}»" + (f" ({(today - oldest.debt_since).days} дн)" if oldest.debt_since else ""))
+    if not tasks:
+        nxt_day = today + timedelta(days=1)
+        # Задачи завтра появятся утром из шаблона — первое дело видно уже вечером, без выдумки.
+        tomorrow = [(t.start, t.title) for t in st.tasks_on(nxt_day) if t.start] or [
+            (b["start"], b["title"]) for b in (st.templates.get(nxt_day.weekday()) or {}).get("blocks", [])
+            if b.get("start") and not load.is_fixed(b)]
+        if not st.templates:
+            out.append("распорядка нет — задач не будет, пока его нет; предложи собрать (plan_schedule)")
+        elif tomorrow:
+            start, title = min(tomorrow)
+            out.append(f"на сегодня всё; завтра первое: {start} {title}")
+    soon = []
+    for goal in st.goals.values():
+        deadline = str(goal.get("deadline") or "")
+        if goal.get("status", "active") != "active" or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", deadline):
+            continue
+        left = (date.fromisoformat(deadline) - today).days
+        if 0 <= left <= 14:
+            soon.append((left, goal["title"]))
+    if soon:
+        left, title = min(soon)
+        out.append(f"срок близко: «{title}» — {'сегодня' if left == 0 else f'через {left} дн'}")
+    return out
+
+
+def build_context(core: Any, *, message: str = "", gentle: bool | None = None, fresh_audit: bool = False) -> str:
+    """fresh_audit — разговор: строка ПРОВЕРИТЬ показывается голове раз в день, иначе одна и та же претензия
+    к целям висит хвостом в каждом ответе (журнал 05–06.12). Вопрос про цели и сроки показывает всё."""
     st = core.state
     now = core.now()
     today = now.date()
@@ -141,6 +197,10 @@ def build_context(core: Any, *, message: str = "", gentle: bool | None = None) -
         if st.mentor_enabled and st.mode == "red":
             lines.append(f"ВЫХОД ИЗ 🟥 (считает код): {core.red_exit()}. Готов вернуться — action offer_return, решает он кнопкой.")
         return "\n".join(lines)
+
+    if todo := agenda(core):
+        lines.append("ПОВЕСТКА (главное сейчас — считает код; разговор без темы начинай с этого):\n"
+                     + "\n".join("  " + x for x in todo))
 
     status = core.status()
     done = sum(1 for t in tasks if t.status == "done")
@@ -190,7 +250,8 @@ def build_context(core: Any, *, message: str = "", gentle: bool | None = None) -
         load += "\n  ⚠️ " + "\n  ⚠️ ".join(warnings)
     lines.append(load)
     if not st.templates:
-        lines.append("РАСПОРЯДОК: шаблонов дней нет — задачи и напоминания не создаются. Предложи собрать распорядок.")
+        lines.append("РАСПОРЯДОК: шаблонов дней нет — задачи по распорядку не появляются. Разовая задача или "
+                     "напоминание на время — add_task: за 5 минут и в начале придёт сообщение. Предложи собрать распорядок.")
 
     if autonomy := autonomy_line(status["autonomy"]):
         lines.append("АВТОНОМНОСТЬ:" + autonomy.split(":", 1)[1])
@@ -238,7 +299,13 @@ def build_context(core: Any, *, message: str = "", gentle: bool | None = None) -
 
     lines += thinking.context_lines(core, now)  # D69: привычки, открытые практики, его метод, мыслитель недели
     issues = core.audit()
-    if issues:  # код нашёл несостыковку — модель обязана её поднять (constitution/critical.md)
+    if issues and fresh_audit:
+        seen = core.store.kv_get(AUDIT_SEEN) or {}
+        day = today.isoformat()
+        if not GOAL_TALK.search(message):
+            issues = [i for i in issues if seen.get(i) != day]
+        core.store.kv_set(AUDIT_SEEN, {**{k: v for k, v in seen.items() if v == day}, **{i: day for i in issues}})
+    if issues:  # код нашёл несостыковку — модель поднимает её один раз (constitution/critical.md)
         lines.append("ПРОВЕРИТЬ:\n" + "\n".join(f"  ⚠️ {i}" for i in issues))
 
     recent = []

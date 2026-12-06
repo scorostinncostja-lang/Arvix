@@ -355,7 +355,10 @@ class Brain:
             selected_schema = schema
             if selected == "fast" and "actions" in schema.get("properties", {}):
                 selected_schema = {"type": "object", "properties": {"reply": {"type": "string"}}, "required": ["reply"]}
-            result = client.ask(system, prompt, selected_schema, max(self.timeout, int(timeout or 0)), image=image, images=images)
+            # Веб — как у Claude (D24): по [brain] web_tools и только там, где вызывающий его просит; приветствию не нужен.
+            search = bool(web and self.web_tools and selected != "fast")
+            result = client.ask(system, prompt, selected_schema, max(self.timeout, int(timeout or 0)), image=image, images=images,
+                                web=search)
             if result is not None and selected_schema is not schema:
                 result["actions"] = []
             self.last_error, self.last_stats = client.last_error, client.last_stats | {"role": selected}
