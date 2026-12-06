@@ -212,6 +212,10 @@ def build_context(core: Any, *, message: str = "", gentle: bool | None = None) -
             done = sum(1 for g in st.goals.values() if g.get("parent_id") == goal["id"] and g.get("status") == "done")
             nxt = min(stages, key=lambda g: g.get("deadline") or "9999")
             lines.append(f"ЭТАПЫ: {done}/{done + len(stages)} пройдено · следующий: [{nxt['id']}] {nxt['title']}" + (f" до {nxt['deadline']}" if nxt.get("deadline") else ""))
+    if st.vault_reports:
+        last = max(st.vault_reports)
+        lines.append(f"ИСТОРИЯ OBSIDIAN: {len(st.vault_reports)} дневных отчётов с результатами. Последний: "
+                     f"{last} — {st.vault_reports[last]['path']}. Для подробностей открой исходный отчёт.")
     traits = sorted(st.traits.values(), key=lambda t: -int(t.get("severity", 3)))[:4]
     if traits:
         lines.append("ЧЕРТЫ: " + " · ".join(f"{t['kind']}: {t['title']}" + (f" → {t['counter_strategy']}" if t.get("counter_strategy") else "") for t in traits))

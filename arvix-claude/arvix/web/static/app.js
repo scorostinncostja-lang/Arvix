@@ -255,7 +255,7 @@ function renderToday() {
   }
   html += `<div class="section-title${d.yesterday && d.yesterday.length ? "" : " first"}"><span>План дня</span><span>${d.day_type ? esc(d.day_type) : ""}</span></div>`;
   html += items.length ? items.map((t) => (t.kind === "busy" ? busyRow(t) : taskRow(t))).join("") :
-    `<div class="empty">На сегодня задач нет.<br><span class="small">Нажми «+»${isWide() ? " (Alt+N)" : ""} или напиши Arvix: «добавь физику в 18:00 на час».</span></div>`;
+    `<div class="empty">На сегодня задач нет.<br><span class="small">Одно главное дело, движение и отдых — начни с посильного плана.</span><p><button class="pill primary" id="plan-build">Собрать план с Arvix</button></p></div>`;
   if (d.debts && d.debts.length) {
     html += `<div class="section-title"><span>Долг</span><span>${d.debts.length}</span></div>` + d.debts.map((t) => taskRow(t, true)).join("");
   }
@@ -266,6 +266,10 @@ function renderToday() {
   html += `</div></div>`;
   view.innerHTML = html;
   bindToday();
+  if ($("#plan-build")) $("#plan-build").onclick = async () => {
+    try { await api("button", { json: { data: "s:build" } }); setTab("chat"); }
+    catch (err) { toast(err.message); }
+  };
   if ($("#study-due")) $("#study-due").onclick = () => setTab("study");
   $("#install-now") && ($("#install-now").onclick = installApp);
   tickFocus();
@@ -384,13 +388,13 @@ function findTask(id) {
 function bindFocusSetup() {
   const f = state.focusForm;
   if (!f) return;
-  view.querySelectorAll("[data-focus]").forEach((g) => g.addEventListener("click", (e) => {
+  view.querySelectorAll("[data-focus]").forEach((g) => g.addEventListener("click", async (e) => {
     const b = e.target.closest("button"); if (!b) return;
     haptic("soft");
     const topicEl = $("#focus-topic"); if (topicEl) f.topic = topicEl.value;
     if (g.dataset.focus === "minutes") {
       if (b.dataset.v === "custom") {
-        const v = parseInt(prompt("Сколько минут? 5–180", String(f.minutes)) || "", 10);
+        const v = parseInt(await askText("Сколько минут? 5–180", String(f.minutes)) || "", 10);
         if (!v) return;
         f.minutes = Math.max(5, Math.min(180, v));
       } else f.minutes = +b.dataset.v;
@@ -878,6 +882,27 @@ function closeSheet() {
   if (TG) { TG.BackButton.offClick(closeSheet); if (!state.note) TG.BackButton.hide(); }
 }
 
+// Native prompt() is unavailable in some embedded browsers. Use an accessible app dialog.
+function askText(title, initial = "") {
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "text-dialog";
+    dialog.innerHTML = `<form method="dialog"><h2 id="text-dialog-title">${esc(title)}</h2>
+      <div class="field"><label for="text-dialog-input">${esc(title)}</label>
+      <input id="text-dialog-input" value="${esc(initial)}" autocomplete="off" autofocus></div>
+      <div class="sheet-actions"><button class="pill" value="cancel" type="button">Отмена</button>
+      <button class="pill primary" value="save">Продолжить</button></div></form>`;
+    dialog.setAttribute("aria-labelledby", "text-dialog-title");
+    dialog.querySelector('[value="cancel"]').onclick = () => dialog.close("cancel");
+    dialog.addEventListener("keydown", (event) => event.stopPropagation());
+    dialog.addEventListener("close", () => {
+      const value = dialog.returnValue === "save" ? dialog.querySelector("input").value : null;
+      dialog.remove(); resolve(value);
+    }, { once: true });
+    document.body.appendChild(dialog); dialog.showModal(); dialog.querySelector("input").select();
+  });
+}
+
 function seg(name, values, current, fmt = (v) => v) {
   return `<div class="seg" data-seg="${name}">${values.map((v) => `<button type="button" data-v="${v}" class="${String(v) === String(current) ? "on" : ""}">${fmt(v)}</button>`).join("")}</div>`;
 }
@@ -949,7 +974,7 @@ function openTaskSheet(t) {
         if (op === "report") { openReportSheet(t); return; }
         if (op === "defer") { const r = await api(`tasks/${t.id}/defer`, { json: { minutes: +b.dataset.min } }); toast("→ " + r.start); }
         if (op === "fail" || op === "cancel") {
-          const reason = prompt(op === "fail" ? "Что помешало? Честно, одной фразой" : "Почему отменяешь?");
+          const reason = await askText(op === "fail" ? "Что помешало? Честно, одной фразой" : "Почему отменяешь?");
           if (reason === null) return;
           const r = await api(`tasks/${t.id}/${op}`, { json: { reason } });
           toast(op === "fail" ? `Не сделано${r.debt ? " · в долг" : ""}` : "Отменено");
@@ -1752,7 +1777,7 @@ function renderNote() {
       ${isWide() ? `<span class="note-bar-title muted small">${esc(folder)}</span>` : ""}
       ${n.ink ? `<button id="n-ink" class="pill primary small-pill" title="Писать стилусом">✍ Писать</button>` : ""}
       <button id="n-ask" class="pill small-pill" title="Спросить Arvix про эту заметку: что с ней делать и чем">${icon("chat")} Спросить Arvix</button>
-      <button id="n-edit" class="icon-btn" aria-label="Править" title="Править (E)">${icon("pencil")}</button></div>
+      <button id="n-edit" class="icon-btn" aria-label="Править" title="Править (E)">${icon("pencil")}</button><button id="n-move" class="pill small-pill">В папку…</button><button id="n-delete" class="pill small-pill" aria-label="Удалить заметку">Удалить</button></div>
     <article class="obs${n.ink ? " ink-view" : ""}">
       <h1 class="obs-title">${esc(noteName(n.path))}</h1>
       ${n.ink ? inkStatusHtml(n.ink) : ""}
@@ -1762,11 +1787,65 @@ function renderNote() {
   $("#n-back").onclick = closeNote;
   $("#n-edit").onclick = () => { state.noteEdit = true; renderNote(); };
   $("#n-ask").onclick = () => askAboutNote(n.path);
+  $("#n-move").onclick = () => moveNote(n);
+  $("#n-delete").onclick = () => deleteNote(n);
   if (n.ink) {
     $("#n-ink").onclick = () => openInk(n.path);
     const retry = $("#ink-retry"); if (retry) retry.onclick = () => inkRetry(n.path);
   }
   bindNote(root);
+}
+
+function noteDialog(title, body, action) {
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "text-dialog";
+    dialog.setAttribute("aria-label", title);
+    dialog.innerHTML = `<form method="dialog"><h2>${esc(title)}</h2>${body}
+      <div class="sheet-actions"><button type="button" class="pill" data-cancel autofocus>Отмена</button>
+      <button class="pill primary" value="ok">${esc(action)}</button></div></form>`;
+    dialog.querySelector("[data-cancel]").onclick = () => dialog.close();
+    dialog.addEventListener("keydown", (e) => e.stopPropagation());
+    dialog.onclose = () => {
+      const fields = dialog.returnValue === "ok" ? new FormData(dialog.querySelector("form")) : null;
+      dialog.remove(); resolve(fields);
+    };
+    document.body.append(dialog); dialog.showModal();
+  });
+}
+
+async function moveNote(n) {
+  try {
+    const { folders } = await api("notes/folders");
+    const current = n.path.split("/").slice(0, -1).join("/");
+    const fields = await noteDialog("Переместить «" + noteName(n.path) + "»",
+      `<label class="field">Папка<select name="folder">${["", ...folders].map((p) =>
+        `<option value="${esc(p)}"${p === current ? " selected" : ""}>${esc(p || "Корень хранилища")}</option>`).join("")}</select></label>
+       <label class="field">Новая подпапка (по желанию)<input name="child" placeholder="Например, Лекции" autocomplete="off"></label>`, "Переместить");
+    if (!fields) return;
+    const dir = [fields.get("folder"), fields.get("child").trim()].filter(Boolean).join("/");
+    const moved = await api("note/move", { json: { path: n.path, dir, sha: n.sha } });
+    const draft = draftGet(n.path);
+    if (draft) { draftSet(moved.path, draft); draftSet(n.path, null); }
+    try {
+      const inkDraft = localStorage.getItem(inkKey(n.path));
+      if (inkDraft) { localStorage.setItem(inkKey(moved.path), inkDraft); localStorage.removeItem(inkKey(n.path)); }
+    } catch (_) { /* private storage */ }
+    state.note = moved; state.notesDir = moved.path.split("/").slice(0, -1).join("/");
+    state.notesQuery = ""; state.notesResults = null;
+    state.notesList = await api("notes?dir=" + encodeURIComponent(state.notesDir));
+    renderNotes(); toast("Перемещено в " + (state.notesDir || "корень хранилища"));
+  } catch (err) { await noteError(err); }
+}
+
+async function deleteNote(n) {
+  if (!await noteDialog("Удалить «" + noteName(n.path) + "»?", "<p>Заметка попадёт в корзину Obsidian. Вложения сохранятся.</p>", "В корзину")) return;
+  try {
+    await api("note/delete", { json: { path: n.path, sha: n.sha } });
+    draftSet(n.path, null);
+    state.note = null; state.notesList = null; state.notesResults = null; state.notesQuery = "";
+    state.notesList = await api("notes?dir=" + encodeURIComponent(state.notesDir)); render(); toast("Заметка перемещена в корзину Obsidian");
+  } catch (err) { await noteError(err); }
 }
 
 function propsHtml(props) {
@@ -1844,7 +1923,7 @@ async function editProp(row) {
   const lines = n.text.split("\n");
   if (row.dataset.list) { state.noteEdit = true; renderNote(); return; }  // списки — в исходнике
   const current = lines[line].slice(lines[line].indexOf(":") + 1).trim();
-  const value = prompt(key, current);
+  const value = await askText(key, current);
   if (value === null || value.trim() === current) return;
   lines[line] = `${key}: ${value.trim()}`;
   try { state.note = await api("note", { json: { path: n.path, text: lines.join("\n"), sha: n.sha } }); renderNote(); notify("success"); }
@@ -1944,7 +2023,7 @@ function leaveEditor() {
 }
 
 async function newNote() {
-  const name = prompt("Название новой заметки" + (state.notesDir ? ` в «${state.notesDir.split("/").pop()}»` : ""));
+  const name = await askText("Название новой заметки" + (state.notesDir ? ` в «${state.notesDir.split("/").pop()}»` : ""));
   if (!name || !name.trim()) return;
   try {
     const n = await api("note/new", { json: { dir: state.notesDir, name: name.trim() } });
@@ -1971,31 +2050,39 @@ const ink = { note: null, page: 0, tool: "pen", color: inkPref("color", INK_COLO
   raf: 0, lastPen: 0, saving: false, idle: 0, draft: 0, scale: 1, dpr: 1, el: null };
 const inkOpen = () => !!ink.el;
 
+const NIGHT_INK = { "#1b1f3b": "#edf0f5", "#2346d6": "#91b1ff", "#d6334a": "#ff95a4", "#1f9d55": "#7de2a9" };
+const isNightPaper = (bg) => bg.startsWith("dark-");
+const ruling = (bg) => bg.replace(/^dark-/, "");
+
 function inkBg(ctx, bg) {
-  ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, INK_W, INK_H);
+  const night = isNightPaper(bg);
+  bg = ruling(bg);
+  ctx.fillStyle = night ? "#171b22" : "#ffffff"; ctx.fillRect(0, 0, INK_W, INK_H);
   ctx.lineWidth = 0.9;
   if (bg === "grid") {
-    ctx.strokeStyle = "#d9e2ee"; ctx.beginPath();
+    ctx.strokeStyle = night ? "#354052" : "#d9e2ee"; ctx.beginPath();
     for (let x = 23.8; x < INK_W; x += 23.8) { ctx.moveTo(x, 0); ctx.lineTo(x, INK_H); }
     for (let y = 23.8; y < INK_H; y += 23.8) { ctx.moveTo(0, y); ctx.lineTo(INK_W, y); }
     ctx.stroke();
   } else if (bg === "lines") {
-    ctx.strokeStyle = "#cfdcec"; ctx.beginPath();
+    ctx.strokeStyle = night ? "#414d61" : "#cfdcec"; ctx.beginPath();
     for (let y = 110; y < INK_H - 20; y += 38) { ctx.moveTo(0, y); ctx.lineTo(INK_W, y); }
     ctx.stroke();
-    ctx.strokeStyle = "#f2b8c0"; ctx.beginPath(); ctx.moveTo(90, 0); ctx.lineTo(90, INK_H); ctx.stroke();
+    ctx.strokeStyle = night ? "#81545f" : "#f2b8c0"; ctx.beginPath(); ctx.moveTo(90, 0); ctx.lineTo(90, INK_H); ctx.stroke();
   }
 }
 
 /* Перо — отрезки по средним точкам (гладко), толщина — от нажима. Маркер — один путь с умножением:
  * перекрытия не темнеют, текст под ним остаётся чёрным. */
-function inkStroke(ctx, s) {
+function inkStroke(ctx, s, bg) {
+  const night = isNightPaper(bg);
+  const color = (night && NIGHT_INK[s.c]) || s.c;
   const p = s.p, n = p.length / 3;
   if (!n) return;
   const X = (i) => p[i * 3] / 10, Y = (i) => p[i * 3 + 1] / 10, P = (i) => p[i * 3 + 2] / 1000;
-  ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = s.c; ctx.fillStyle = s.c;
+  ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = color; ctx.fillStyle = color;
   if (s.t === "hl") {
-    ctx.save(); ctx.globalCompositeOperation = "multiply"; ctx.globalAlpha = 0.55; ctx.lineWidth = s.w;
+    ctx.save(); ctx.globalCompositeOperation = night ? "screen" : "multiply"; ctx.globalAlpha = 0.55; ctx.lineWidth = s.w;
     ctx.beginPath(); ctx.moveTo(X(0), Y(0));
     for (let i = 1; i < n; i++) ctx.lineTo(X(i), Y(i));
     if (n === 1) ctx.lineTo(X(0) + 0.1, Y(0));
@@ -2015,7 +2102,7 @@ function inkStroke(ctx, s) {
 
 function inkPaint(ctx, page) {
   inkBg(ctx, page.bg);
-  for (const s of page.strokes) inkStroke(ctx, s);
+  for (const s of page.strokes) inkStroke(ctx, s, page.bg);
 }
 
 function inkPage() { return ink.note.pages[ink.page]; }
@@ -2028,14 +2115,15 @@ function inkHtml() {
     <span class="ink-title">${esc(n.title)}</span>
     <div class="ink-tools">
       ${tool("pen", "Ручка (P)", icon("pen"))}
-      <span class="ink-colors">${INK_COLORS.map(([c, name]) => `<button type="button" class="ink-color${ink.color === c ? " on" : ""}" data-color="${c}" style="--c:${c}" title="${name}" aria-label="${name}"></button>`).join("")}</span>
+      <span class="ink-colors">${INK_COLORS.map(([c, name]) => `<button type="button" class="ink-color${ink.color === c ? " on" : ""}" data-color="${c}" style="--c:${isNightPaper(inkPage().bg) ? NIGHT_INK[c] : c}" title="${name}" aria-label="${isNightPaper(inkPage().bg) && c === INK_COLORS[0][0] ? "Белая" : name}"></button>`).join("")}</span>
       <span class="ink-widths">${INK_WIDTHS.map(([w, name], i) => `<button type="button" class="ink-width${ink.width === i ? " on" : ""}" data-width="${i}" title="${name}" aria-label="${name}"><i style="--d:${3 + i * 3}px"></i></button>`).join("")}</span>
       ${tool("hl", "Маркер (H)", icon("marker"))}
       ${tool("eraser", "Ластик (E) — стирает штрих целиком", icon("eraser"))}
       <span class="ink-sep"></span>
       <button type="button" class="ink-btn" id="ink-undo" title="Отменить (Ctrl+Z)" aria-label="Отменить">${icon("undo")}</button>
       <button type="button" class="ink-btn" id="ink-redo" title="Вернуть (Ctrl+Shift+Z)" aria-label="Вернуть">${icon("redo")}</button>
-      <button type="button" class="ink-btn ink-text" id="ink-bg" title="Фон страницы">${INK_BG[inkPage().bg]}</button>
+      <button type="button" class="ink-btn ink-text" id="ink-bg" title="Фон страницы">${INK_BG[ruling(inkPage().bg)]}</button>
+      <button type="button" class="ink-btn ink-text" id="ink-night" aria-pressed="${isNightPaper(inkPage().bg)}">Тёмная бумага</button>
       <button type="button" class="ink-btn ink-text${ink.penOnly ? " on" : ""}" id="ink-pen" title="Только стилус: пальцем — листать, ладонь не рисует">✍ Стилус</button>
     </div>
     <div class="ink-nav">
@@ -2050,13 +2138,19 @@ function inkHtml() {
     <p class="ink-foot muted small">Стр. ${ink.page + 1} · ${ink.penOnly ? "пишет только стилус, пальцем — листать" : "пишет палец и стилус · двумя пальцами — листать"} · <span id="ink-saved">${ink.dirty.size ? "не сохранено" : "сохранено"}</span></p></div>`;
 }
 
-async function openInk(path) {
+async function openInk(path, fresh = false) {
   try {
     const n = await api("ink?path=" + encodeURIComponent(path));
     ink.note = n; ink.page = 0; ink.dirty = new Set(); ink.undo = []; ink.redo = []; ink.cur = null; ink.saved = n.pages.length;
     const draft = (() => { try { return JSON.parse(localStorage.getItem(inkKey(n.path)) || "null"); } catch (_) { return null; } })();
     if (draft && draft.rev === n.rev && Array.isArray(draft.pages) && draft.pages.length >= n.pages.length) {
       n.pages = draft.pages; ink.dirty = new Set(draft.dirty || []); toast("Восстановил несохранённое с этого устройства");
+    }
+    if (fresh && !ink.dirty.size && !n.pages[0].strokes.length) {
+      const preferred = inkPref("bg", "grid");
+      if (typeof preferred === "string" && Object.hasOwn(INK_BG, ruling(preferred)) && preferred !== n.pages[0].bg) {
+        n.pages[0].bg = preferred; ink.dirty.add(0);
+      }
     }
     ink.page = n.pages.length - 1;  // продолжить с последней страницы
     if (!ink.el) {
@@ -2075,6 +2169,7 @@ async function openInk(path) {
 
 function inkRender() {
   const top = $("#ink-scroll") ? $("#ink-scroll").scrollTop : 0;
+  ink.el.classList.toggle("ink-night", isNightPaper(inkPage().bg));
   ink.el.innerHTML = inkHtml();
   inkBind(); inkLayout();
   $("#ink-scroll").scrollTop = top;
@@ -2103,7 +2198,7 @@ function inkLive() {
   const live = $("#ink-live"); if (!live) return;
   const ctx = live.getContext("2d");
   ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, live.width, live.height); ctx.restore();
-  if (ink.cur && ink.cur.s) inkStroke(ctx, ink.cur.s);
+  if (ink.cur && ink.cur.s) inkStroke(ctx, ink.cur.s, inkPage().bg);
   if (ink.cur && ink.cur.eraser && ink.cur.at) {
     ctx.beginPath(); ctx.strokeStyle = "#8a94a6"; ctx.lineWidth = 1.2;
     ctx.arc(ink.cur.at[0], ink.cur.at[1], INK_ERASER, 0, Math.PI * 2); ctx.stroke();
@@ -2128,6 +2223,7 @@ function inkChanged() {
   const mark = $("#ink-saved"); if (mark) mark.textContent = "не сохранено";
   clearTimeout(ink.draft);
   ink.draft = setTimeout(() => {
+    if (!ink.note) return;
     try { localStorage.setItem(inkKey(ink.note.path), JSON.stringify({ rev: ink.note.rev, pages: ink.note.pages, dirty: [...ink.dirty] })); } catch (_) { /* места нет — сохранит сервер */ }
   }, 800);
   clearTimeout(ink.idle);
@@ -2173,7 +2269,7 @@ function inkBind() {
     if (e.pointerType === "pen") ink.lastPen = performance.now();
     if (e.pointerType === "pen" && ink.penOnly === null) {
       ink.penOnly = true; inkSetPref("pen_only", true);
-      toast("Стилус найден: пишет только он, пальцем — листать"); setTimeout(inkRender, 0);
+      toast("Стилус найден: пишет только он, пальцем — листать"); $("#ink-pen").classList.add("on");
     }
     if (e.pointerType === "touch") {
       ink.pointers.set(e.pointerId, { y: e.clientY });
@@ -2217,7 +2313,7 @@ function inkBind() {
     const cur = ink.cur; ink.cur = null;
     if (cur.s && e.type !== "pointercancel") {
       inkSnapshot(); inkPage().strokes.push(cur.s);
-      inkStroke($("#ink-base").getContext("2d"), cur.s); inkChanged();
+      inkStroke($("#ink-base").getContext("2d"), cur.s, inkPage().bg); inkChanged();
     }
     inkFrame();
   };
@@ -2236,7 +2332,12 @@ function inkBind() {
   $("#ink-redo").onclick = () => inkUndo(ink.redo, ink.undo);
   $("#ink-bg").onclick = () => {
     const keys = Object.keys(INK_BG), page = inkPage();
-    page.bg = keys[(keys.indexOf(page.bg) + 1) % keys.length]; inkSetPref("bg", page.bg); inkChanged(); inkRender();
+    page.bg = (isNightPaper(page.bg) ? "dark-" : "") + keys[(keys.indexOf(ruling(page.bg)) + 1) % keys.length]; inkSetPref("bg", page.bg); inkChanged(); inkRender();
+  };
+  $("#ink-night").onclick = () => {
+    const page = inkPage();
+    page.bg = isNightPaper(page.bg) ? ruling(page.bg) : "dark-" + page.bg;
+    inkSetPref("bg", page.bg); inkChanged(); inkRender();
   };
   $("#ink-pen").onclick = () => { ink.penOnly = !ink.penOnly; inkSetPref("pen_only", ink.penOnly); toast(ink.penOnly ? "Пишет только стилус, пальцем — листать" : "Пишут палец и стилус"); inkRender(); };
   $("#ink-prev").onclick = () => inkGo(ink.page - 1);
@@ -2244,7 +2345,7 @@ function inkBind() {
   $("#ink-add").onclick = () => {
     const pages = ink.note.pages;
     if (pages.length >= 60) { toast("В одном конспекте до 60 страниц — начни новый"); return; }
-    pages.push({ bg: inkPref("bg", inkPage().bg), strokes: [] }); ink.dirty.add(pages.length - 1); inkGo(pages.length - 1);
+    pages.push({ bg: inkPage().bg, strokes: [] }); ink.dirty.add(pages.length - 1); inkGo(pages.length - 1);
   };
   $("#ink-done").onclick = async () => { if (await inkSave(true)) closeInk(true); };
   $("#ink-close").onclick = () => closeInk();
@@ -2282,11 +2383,10 @@ async function inkSave(transcribe, quiet = false) {
   if (!ink.dirty.size && !transcribe) return true;
   ink.saving = true;
   const mark = $("#ink-saved"); if (mark) mark.textContent = "сохраняю…";
-  const send = async (rev) => {
-    const png = {};
-    for (const i of ink.dirty) if (n.pages[i]) png[i] = inkPng(n.pages[i]);
-    return api("ink", { json: { path: n.path, rev, pages: n.pages, png, transcribe } });
-  };
+  // Snapshot before awaiting the network. The user can keep writing meanwhile.
+  const pages = JSON.parse(JSON.stringify(n.pages)), dirty = [...ink.dirty], png = {};
+  for (const i of dirty) if (pages[i]) png[i] = inkPng(pages[i]);
+  const send = (rev) => api("ink", { json: { path: n.path, rev, pages, png, transcribe } });
   try {
     let r;
     try { r = await send(n.rev); }
@@ -2298,12 +2398,17 @@ async function inkSave(transcribe, quiet = false) {
       }
       r = await send(err.data.sha);
     }
-    n.rev = r.rev; n.status = r.status; ink.saved = r.pages.length; ink.dirty.clear();
-    try { localStorage.removeItem(inkKey(n.path)); } catch (_) { /* нет */ }
+    n.rev = r.rev; n.status = r.status; ink.saved = r.pages.length;
+    for (const i of dirty) if (JSON.stringify(n.pages[i]) === JSON.stringify(pages[i])) ink.dirty.delete(i);
+    try {
+      if (ink.dirty.size) localStorage.setItem(inkKey(n.path), JSON.stringify({ rev: n.rev, pages: n.pages, dirty: [...ink.dirty] }));
+      else localStorage.removeItem(inkKey(n.path));
+    } catch (_) { /* server retry remains scheduled */ }
+    if (ink.dirty.size) { clearTimeout(ink.idle); ink.idle = setTimeout(() => inkSave(false, true), 1500); }
     for (const key of [...assetCache.keys()]) if (key.startsWith(n.dir + "/")) { URL.revokeObjectURL(assetCache.get(key)); assetCache.delete(key); }
-    const m2 = $("#ink-saved"); if (m2) m2.textContent = "сохранено";
-    if (!quiet) notify("success");
-    return true;
+    const m2 = $("#ink-saved"); if (m2) m2.textContent = ink.dirty.size ? "сохраняю новые штрихи…" : "сохранено";
+    if (!quiet && !ink.dirty.size) notify("success");
+    return !ink.dirty.size;
   } catch (err) {
     const m3 = $("#ink-saved"); if (m3) m3.textContent = "не сохранено";
     if (!quiet) { notify("error"); toast(err.message); }
@@ -2345,12 +2450,12 @@ document.addEventListener("keydown", (e) => {
 /* Новый конспект от руки — в открытой папке (в корне — в папке конспектов из настроек). */
 async function newInkNote() {
   const d = new Date();
-  const name = prompt("Название конспекта", `Конспект ${d.toLocaleDateString("ru-RU")}`);
+  const name = await askText("Название конспекта", `Конспект ${d.toLocaleDateString("ru-RU")}`);
   if (!name || !name.trim()) return;
   try {
     const n = await api("ink/new", { json: { dir: state.notesDir, name: name.trim() } });
     state.notesList = null;
-    await openInk(n.path);
+    await openInk(n.path, true);
   } catch (err) { toast(err.message); }
 }
 
@@ -2554,9 +2659,16 @@ function bindHeat(heat) {
     box.querySelectorAll(".heat-cell.sel").forEach((x) => x.classList.remove("sel")); c.classList.add("sel"); haptic("soft");
     const date = new Date(d.date).toLocaleDateString("ru-RU", { day: "numeric", month: "long", weekday: "short" });
     const parts = d.level < 0 ? ["до начала учёта"] : [
-      d.total ? `${d.done} из ${d.total} задач${d.completion != null ? ` (${Math.round(d.completion)} %)` : ""}` : "задач не было",
+      d.total ? `${d.done} из ${d.total} задач${d.completion != null ? ` (${Math.round(d.completion)} %)` : ""}` : d.report ? "результат по задачам не указан" : "задач не было",
       d.deep_min ? `глубокая ${hm(d.deep_min)}` : "", d.focus ? `фокус ×${d.focus}` : "", d.rest ? "день отдыха" : ""].filter(Boolean);
-    $("#heat-info").textContent = `${date}: ${parts.join(" · ")}`;
+    const info = $("#heat-info");
+    info.textContent = `${date}: ${parts.join(" · ")}`;
+    if (d.report) {
+      const button = document.createElement("button");
+      button.className = "link small"; button.textContent = "Отчёт в Obsidian";
+      button.onclick = () => openNoteFromToday(d.report);
+      info.append(" · ", button);
+    }
   }));
 }
 

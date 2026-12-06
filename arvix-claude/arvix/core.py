@@ -763,6 +763,32 @@ class Core:
             raise ArvixError(str(exc)) from exc
         return self._note_event(result, "create" if result["created"] else "edit", source) if result["changed"] else result
 
+    def delete_note(self, rel: str, *, base_sha: str, source: str = "web") -> dict[str, Any]:
+        from arvix.note_trash import delete
+        from arvix.vault import VaultConflict, VaultError
+        try:
+            with self.tx():
+                result = delete(self.vault, rel, base_sha)
+                self.emit("note_deleted", result, source=source)
+                return result
+        except VaultConflict as exc:
+            raise NoteConflict(str(exc), exc.path, exc.current) from exc
+        except VaultError as exc:
+            raise ArvixError(str(exc)) from exc
+
+    def move_note(self, rel: str, folder: str, *, base_sha: str) -> dict[str, Any]:
+        from arvix.note_trash import move
+        from arvix.vault import VaultConflict, VaultError
+        try:
+            with self.tx():
+                result = move(self.vault, rel, folder, base_sha)
+                self.emit("note_moved", result, source="web")
+                return result
+        except VaultConflict as exc:
+            raise NoteConflict(str(exc), exc.path, exc.current) from exc
+        except (VaultError, OSError) as exc:
+            raise ArvixError(str(exc)) from exc
+
     def update_note(self, rel: str, transform: Any, *, source: str = "claude") -> dict[str, Any]:
         result = self.vault.update_text(rel, transform, owned_sha=self.state.notes.get(rel))
         return self._note_event(result, "fields", source) if result["changed"] else result
@@ -940,6 +966,13 @@ class Core:
                 **({"fixed": bool(block["fixed"])} if "fixed" in block else {}),
             })
         with self.tx():
+            proposed = {"day_type": day_type, "blocks": clean}
+            if all(self.state.templates.get(d) == proposed for d in days):
+                return
+            if self.today().weekday() in days:
+                for task in self.state.tasks_on(self.today()):
+                    if task.source == "recurring" and task.status == "planned" and task.start and self.at(self.today(), task.start) > self.now():
+                        self.cancel_task(task.id, reason="Распорядок обновлён человеком", source=source)
             self.emit("template_set", {"weekdays": days, "day_type": day_type, "blocks": clean}, source=source)
 
     # --- интервью -----------------------------------------------------------------

@@ -39,6 +39,19 @@ if [[ -n "$REMOTE_HOST" ]]; then
   step "CLI: не ставлю — эта машина ходит на сервер $REMOTE_HOST, интерфейс здесь — приложение"
   [[ -f "$BIN/arvix" ]] && grep -q "arvix_cli.py" "$BIN/arvix" && rm -f "$BIN/arvix" && echo "удалён $BIN/arvix"
   echo "Если понадобится: $PYTHON $APP/scripts/arvix_cli.py <команда>"
+  mkdir -p "$BIN" "$HOME/.local/share/applications"
+  printf '#!/usr/bin/env bash\nexec "%s" "%s/scripts/arvix_app.py" "$@"\n' "$PYTHON" "$APP" > "$BIN/arvix-app"
+  chmod 700 "$BIN/arvix-app"
+  cat > "$HOME/.local/share/applications/arvix.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Arvix
+Comment=План дня, заметки и личный помощник
+Exec=$BIN/arvix-app
+Icon=$APP/arvix/web/static/icon-512.png
+Terminal=false
+Categories=Office;Utility;
+EOF
 else
   step "CLI: $BIN/arvix"
   mkdir -p "$BIN"

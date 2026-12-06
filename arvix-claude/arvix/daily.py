@@ -161,6 +161,9 @@ def materialize(core: Any, d: date) -> list[str]:
                 continue  # школа, дорога, смена — занятое время, а не задача с отчётом и долгом
             if d == now.date() and block["start"] and core.at(d, block["start"]) <= now:
                 continue
+            if any(t.title == block["title"] and t.start == block["start"] and t.status != "cancelled"
+                   for t in core.state.tasks_on(d)):
+                continue
             task = core.add_task(
                 block["title"], sphere=block["sphere"], importance=block["importance"], difficulty=block["difficulty"],
                 start=block["start"], duration_min=load.scaled_duration(block, factors), deep_work=block["deep_work"], day=d.isoformat(),

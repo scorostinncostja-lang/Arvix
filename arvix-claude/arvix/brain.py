@@ -234,6 +234,7 @@ class Brain:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         section = cfg.section("brain")
+        self.provider = section.get("provider", "claude")
         self.bin = section.get("claude_bin") or "claude"
         self.timeout = int(section.get("timeout_sec") or 180)
         self.vault_tools = bool(section.get("vault_tools", True))
@@ -269,6 +270,8 @@ class Brain:
         return level
 
     def available(self) -> bool:
+        if self.provider == "codex":
+            return CodexBrain(self.cfg.section("brain")).available()
         return shutil.which(self.bin) is not None or os.path.isfile(self.bin)
 
     def skill_plugins(self, skills: str) -> list[str]:
@@ -329,11 +332,26 @@ class Brain:
 
     def ask(self, *, system: str, prompt: str, schema: dict[str, Any], role: str = "voice", vault_tools: bool = False,
             web: bool = False, skills: str = "off", effort: str | None = None, timeout: int | None = None,
-            image: Path | None = None) -> dict[str, Any] | None:
+            image: Path | None = None, images: list[Path] | None = None,
+            message: str | None = None) -> dict[str, Any] | None:
         """None — голова недоступна (лимит подписки, сеть, таймаут). Вызывающий
         отвечает шаблоном L0: напоминания и учёт от этого не ломаются. timeout — для длинной работы
         в фоне (сессия урока целиком), не меньше общего [brain] timeout_sec."""
         self._timeout = max(self.timeout, int(timeout or 0))
+        if self.provider == "codex":
+            from arvix.routing import route
+            selected, level = route(message, role=role, image=bool(image or images))
+            profile = self.cfg.section("roles").get(selected) or {}
+            client = CodexBrain(self.cfg.section("brain") | profile | {"reasoning_effort": profile.get("reasoning_effort") or level})
+            selected_schema = schema
+            if selected == "fast" and "actions" in schema.get("properties", {}):
+                selected_schema = {"type": "object", "properties": {"reply": {"type": "string"}}, "required": ["reply"]}
+            result = client.ask(system, prompt, selected_schema, max(self.timeout, int(timeout or 0)), image=image, images=images)
+            if result is not None and selected_schema is not schema:
+                result["actions"] = []
+            self.last_error, self.last_stats = client.last_error, client.last_stats | {"role": selected}
+            log.info("Codex: %s", self.last_stats)
+            return result
         if role == "learning" and self.learning_codex is not None:
             self.last_stats = {}
             result = self.learning_codex.ask(system, prompt, schema, self._timeout, image=image)

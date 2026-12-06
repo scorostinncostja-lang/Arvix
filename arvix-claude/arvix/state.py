@@ -82,6 +82,7 @@ class Day:
 @dataclass
 class State:
     profile: dict[str, Any] = field(default_factory=dict)
+    vault_reports: dict[str, dict[str, Any]] = field(default_factory=dict)
     goals: dict[str, dict[str, Any]] = field(default_factory=dict)
     traits: dict[str, dict[str, Any]] = field(default_factory=dict)
     facts: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -157,6 +158,9 @@ class State:
     def _on_interview_skipped(self, ev: Event, p: dict, day: Day) -> None:
         self.interview_skipped.add(p["qid"])
 
+    def _on_vault_report_imported(self, ev: Event, p: dict, day: Day) -> None:
+        self.vault_reports[p["date"]] = dict(p["report"])
+
     def _on_goal_set(self, ev: Event, p: dict, day: Day) -> None:
         self.goals[p["id"]] = dict(p)
 
@@ -172,6 +176,8 @@ class State:
     def _on_template_set(self, ev: Event, p: dict, day: Day) -> None:
         for weekday in p["weekdays"]:
             self.templates[int(weekday)] = {"day_type": p["day_type"], "blocks": list(p["blocks"])}
+        if ev.local_date.weekday() in p["weekdays"]:
+            day.materialized = False
 
     def _on_day_materialized(self, ev: Event, p: dict, day: Day) -> None:
         target = self.day(date.fromisoformat(p["date"]))
@@ -357,6 +363,25 @@ class State:
 
     def _on_recovery_started(self, ev: Event, p: dict, day: Day) -> None:
         self.recovery_until = p.get("until")
+
+    def _on_note_deleted(self, ev: Event, p: dict, day: Day) -> None:
+        self.notes.pop(p["path"], None)
+        self.ink.pop(p["path"], None)
+
+    def _on_note_moved(self, ev: Event, p: dict, day: Day) -> None:
+        old, new = p["path"], p["destination"]
+        if old in self.notes:
+            self.notes[new] = self.notes.pop(old)
+        if old in self.ink:
+            entry = self.ink.pop(old)
+            entry["pending"] = False
+            self.ink[new] = entry
+        for report in self.vault_reports.values():
+            if report["path"] == old:
+                report["path"] = new
+        for task in self.tasks.values():
+            if task.guide and task.guide.get("note_path") == old:
+                task.guide["note_path"] = new
 
     def _on_note_written(self, ev: Event, p: dict, day: Day) -> None:
         if p.get("owned"):

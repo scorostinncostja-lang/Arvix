@@ -35,17 +35,19 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(name)s %(levelname)s %(message)s")
     cfg = load_config()
     tg = cfg.section("telegram")
-    if not tg.get("token") or not tg.get("owner_id"):
-        sys.exit("Telegram не настроен: запусти `arvix setup`.")
+    telegram_enabled = bool(tg.get("enabled", True))
+    if telegram_enabled and (not tg.get("token") or not tg.get("owner_id")):
+        sys.exit("Telegram не настроен: запусти `arvix setup` или установи telegram.enabled=false для приложения.")
     core = Core(cfg)
-    api = TelegramAPI(tg["token"])
+    from arvix.web.api import SinkAPI
+    api = TelegramAPI(tg["token"]) if telegram_enabled else SinkAPI()
     brain = Brain(cfg)
     if not brain.available():
-        log.warning("claude CLI не найден (%s): бот будет отвечать только шаблонами L0", brain.bin)
+        log.warning("CLI модели не найден: бот будет отвечать только шаблонами L0")
     stt = STT(cfg)
     if stt.engine != "off" and not stt.enabled:
         log.warning("голосовые не работают: %s", stt.problem())
-    bot = Bot(core, api, brain, int(tg["owner_id"]), stt=stt)
+    bot = Bot(core, api, brain, int(tg.get("owner_id") or 1), stt=stt)
     scheduler = Scheduler(bot)
     app_url = str(cfg.section("web").get("public_url") or "").rstrip("/")
     api.app_url = app_url + "/" if app_url else ""
@@ -58,7 +60,8 @@ def main() -> None:
         except TelegramError as exc:
             log.warning("меню не установлено: %s", exc)
 
-    threading.Thread(target=setup_menu, name="tg-menu", daemon=True).start()
+    if telegram_enabled:
+        threading.Thread(target=setup_menu, name="tg-menu", daemon=True).start()
     hub = Hub()
     bot.more_incoming = hub.chat_waiting  # ответ на сообщение, за которым уже есть новые, — цитатой (D52)
     web = start_web(cfg, hub)  # приложение и API — в том же процессе (arvix/web)
@@ -95,8 +98,9 @@ def main() -> None:
                 hub.post(handle(update), label=f"update {update.get('update_id')}", chat=bool(update.get("message")))
 
     start_offset = int(core.store.kv_get("tg_offset", 0))
-    threading.Thread(target=poll, name="tg-poll", daemon=True).start()
-    log.info("Arvix в Telegram запущен, владелец %s", tg["owner_id"])
+    if telegram_enabled:
+        threading.Thread(target=poll, name="tg-poll", daemon=True).start()
+    log.info("Arvix запущен, Telegram: %s", telegram_enabled)
     last_tick = 0.0
     while not stopping.is_set():
         hub.run_pending(bot, timeout=1.0)

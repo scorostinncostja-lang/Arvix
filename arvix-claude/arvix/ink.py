@@ -24,7 +24,7 @@ from typing import Any
 
 from arvix.core import ArvixError, NoteConflict
 
-BACKGROUNDS = ("grid", "lines", "blank")
+BACKGROUNDS = ("grid", "lines", "blank", "dark-grid", "dark-lines", "dark-blank")
 PAGE_W, PAGE_H = 1000, 1414          # единицы страницы (A4); точки штрихов — в десятых долях единицы
 MAX_PAGES = 60
 MAX_STROKES = 6000                   # на страницу
@@ -51,7 +51,7 @@ SCHEMA = {
 
 SYSTEM = (
     "Ты расшифровываешь рукописный конспект ученика: он писал стилусом на планшете. "
-    "Открой каждую картинку инструментом Read по путям из сообщения. "
+    "Изучи все приложенные изображения; если они не приложены, открой их инструментом Read по путям из сообщения. "
     "Перепиши, что написано, дословно и в том же порядке: не исправляй, не дополняй, не сокращай, не объясняй. "
     "Структура — Markdown, как на странице: заголовки, списки, отступы. Формулы — LaTeX в $…$. "
     "Рисунок, график или схема — одной строкой [рисунок: что на нём]. Неразборчивое слово — [?]. "
@@ -275,7 +275,7 @@ def ask(brain: Any, job: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
     """Сам вызов модели — его можно звать вне главного потока (он не трогает Core)."""
     answer = brain.ask(system=job["system"], prompt=job["prompt"], schema=SCHEMA, role="voice", vault_tools=True,
                        web=False, effort="medium", timeout=120 + 45 * len(job["pages"]),
-                       image=Path(job["pages"][0]["file"]))
+                       image=Path(job["pages"][0]["file"]), images=[Path(p["file"]) for p in job["pages"]])
     if not isinstance(answer, dict) or not isinstance(answer.get("pages"), list):
         return None, (getattr(brain, "last_error", "") or "голова не ответила")[:300]
     return answer, ""
@@ -285,6 +285,8 @@ def apply(core: Any, job: dict[str, Any], answer: dict[str, Any] | None, error: 
     """Записать расшифровку в журнал и в блок заметки. Страницу, которую успели переписать
     во время разбора (sha сменился), не помечаем расшифрованной — её разберёт следующий проход."""
     md_path = job["path"]
+    if not core.vault.resolve(md_path).is_file():
+        return None  # The user deleted the note while transcription was running.
     if answer is None:
         with core.tx():
             core.emit("ink_transcribed", {"path": md_path, "ok": False, "error": error or "голова не ответила"}, source="l0")

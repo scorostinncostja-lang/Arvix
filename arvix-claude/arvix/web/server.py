@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import logging
 import mimetypes
 import threading
@@ -215,6 +216,15 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
                     self.send_json(app.read(lambda c: api.history_view(c, days)))
                 elif url.path == "/api/notes":
                     self.send_json(self.notes_dir(query.get("dir") or ""))
+                elif url.path == "/api/notes/folders":
+                    from arvix.vault import SKIP_DIRS
+                    root = app.vault().root
+                    folders = []
+                    for base, dirs, _ in os.walk(root):
+                        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS
+                                         and not (Path(base) / d).is_symlink())
+                        folders.extend(str((Path(base) / d).relative_to(root)) for d in dirs)
+                    self.send_json({"folders": sorted(folders)})
                 elif url.path == "/api/note":
                     app.vault()
                     self.send_json(app.read(lambda c: api.note_view(c, query.get("path") or "")))
@@ -364,6 +374,10 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
                         if not isinstance(text, str) or len(text.encode()) > 2_000_000:
                             raise ArvixError("Нет текста заметки")
                         self.send_json(app.hub.call(api.note_save(str(body.get("path") or ""), text, body.get("sha") or None)))
+                    elif parts == ["note", "delete"]:
+                        self.send_json(app.hub.call(api.note_delete(str(body.get("path") or ""), str(body.get("sha") or ""))))
+                    elif parts == ["note", "move"] and isinstance(body.get("dir"), str):
+                        self.send_json(app.hub.call(api.note_move(str(body.get("path") or ""), body["dir"].strip(), str(body.get("sha") or ""))))
                     elif parts == ["note", "new"]:
                         self.send_json(app.hub.call(api.note_create(str(body.get("dir") or ""), str(body.get("name") or ""))))
                     elif parts == ["note", "link"]:
