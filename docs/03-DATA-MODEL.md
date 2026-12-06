@@ -97,6 +97,18 @@ CREATE TABLE runtime (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `State.study_focus` и на `record` дописывает `history` (`day, score, clean`, последние 20). События D63–D64 — полные
 снимки темы — сливаются так же и остаются читаемыми.
 
+Мышление (D69, `arvix/thinking.py`, [06-LEARNING.md §10](06-LEARNING.md#10-мышление-практики-привычки-пауза-и-перерыв-d69-)):
+`practice_started` — `id, kind (transfer · explain · cycle · dump · hypothesis · thinker), prompt, topic, task_id?, thinker?`;
+`practice_answered` — `id, field, text` (`skipped: true` — необязательное поле пропущено словом «—»); `practice_paused` —
+`id, until, minutes` (пауза «сам → пауза → вернись»); `practice_closed` — `id, outcome (done · dropped), result?
+(yes · no · unknown у гипотезы, текст у мыслителя), note_path?`. Свёртка — `State.thinking[id]` с `answers`, `day`,
+`filled_day` (день, когда заполнено всё обязательное, — по нему «N из 7 дней»), `pause_until`, `closed_day`.
+`habit_set` — `habit, status (active · paused · later)` → `State.habits[habit] = {status, since}`.
+`method_rule` — `id, text, why, evidence[], status (proposed · active · rejected · retired)`; повторное событие с тем же `id`
+меняет статус → `State.method_rules`. Предложенное ретро правило без доказательства (`evidence` из существующих событий) код
+не пишет; своё правило человека — `active` сразу, `evidence` пуст. Все — источник человека (`web`, `telegram`), кроме
+предложения ретро (`l2`).
+
 Старые события проектов и учебных сессий (D43–D61: `channel_set`, `learn_item_set`, `lesson_checked`, `lesson_started`, `milestone_set`, `project_logged`, `project_money`, `project_set`, `repo_activity`, `resource_set`, `review_answer`, `review_quiz`, `review_set`, `study_answer`, `study_fix`, `study_mine`, `study_panel`, `study_shadow`, `study_stage`) остаются в журнале;
 с D62 свёртка их не читает, как XP и HP после D41.
 
@@ -129,7 +141,9 @@ CREATE TABLE runtime (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 не событие: пульс приложения раз в 30 с пишется в runtime-ключ `presence {seen, since}` (`Core.presence_ping`):
 история «был в сети» никому не нужна, а 2880 событий в сутки засорили бы журнал. Производные данные вне журнала:
 FTS5-индекс `memory_fts` (поиск по памяти) и в runtime-таблице — ключ приложения `web_token`, кэш погоды, отметки
-`dialog_day`, `last_in_at`, `curiosity_tried`. Ни задач, ни режима в них нет.
+`dialog_day`, `last_in_at`, `curiosity_tried`; с D69 — `break` (перерыв после фокуса: `until, minutes, worked, task_id,
+topic`, как и сам таймер `focus`), `thinking_offer` (практика дня, на которую указывают кнопки Telegram), `thinking_tried`
+(когда последний раз искали повод) и `lesson_at` (когда начат урок `/learn` — живёт до смены дня). Ни задач, ни режима в них нет.
 
 ## 3. Состояние — `State`
 
@@ -139,6 +153,7 @@ insights[]           templates{weekday→{day_type, blocks}}                 tas
 days{date→Day}       interview{qid→answer}  interview_skipped{}
 xp_total  hp  mode  mode_trigger  mentor_enabled  sos_until  zero_until
 shields[dates]  expenses[]  learning[]  safety[]  penalized{once_key}  notes{path→sha}  budget{}  ink{path→страницы, расшифровка}
+study_focus{тема→}   thinking{id→практика}  habits{практика→{status, since}}  method_rules{id→}
 reactions{message_id→{emoji, at, channel}}  read_upto  read_at
 last_user_at  last_event_id  first_date
 ```

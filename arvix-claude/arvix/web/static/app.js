@@ -285,6 +285,7 @@ function renderToday() {
     html += `<div class="card install-card"><div><b>Arvix как приложение</b><div class="muted small">Иконка на экране, своё окно, без адресной строки</div></div>
       <button class="pill primary" id="install-now">Установить</button></div>`;
   }
+  html += todayThinkHtml(d);  // D69: перерыв после фокуса и практика дня
   const due = (d.study_topics || []).filter((topic) => topic.review_due && topic.review_due <= d.date);
   if (due.length) html += '<button id="study-due" class="card study-topic"><strong>Пора повторить</strong><span class="muted small">' +
     esc(due.slice(0, 3).map((topic) => topic.title).join(" · ")) + '</span></button>';
@@ -308,6 +309,7 @@ function renderToday() {
   html += `</div></div>`;
   view.innerHTML = html;
   bindToday();
+  bindTodayThink(view);
   if ($("#study-due")) $("#study-due").onclick = () => setTab("study");
   $("#install-now") && ($("#install-now").onclick = installApp);
   tickFocus();
@@ -522,7 +524,7 @@ function bindToday() {
 
 /* Обучение: задачи, маршруты практики и повторения. */
 const LADDER_RU = "ошибки → завтра; чисто → 1 · 3 · 7 · 14 · 30 дней";
-const STUDY_RESULT_FIELDS = ["#st-correct", "#st-total", "#st-mistakes"];
+const STUDY_RESULT_FIELDS = ["#st-correct", "#st-total", "#st-mistakes", "#st-where"];
 
 function relDay(iso, today) {
   const d = Math.round((new Date(iso) - new Date(today)) / 864e5);
@@ -561,6 +563,7 @@ function renderStudy() {
     <h1>Обучение</h1>
     ${now ? `<button class="card study-now" data-study-id="${esc(now.id)}"><span class="muted small">Сейчас идёт фокус</span>
       <strong>${esc(now.title)}</strong><span class="pill primary">Открыть занятие</span></button>` : ""}
+    ${thinkCardHtml(d.practice)}
     <section class="card"><h3>Сегодня</h3>
       ${open.length ? open.map(taskRowHtml).join("") : `<p class="muted small">Открытых учебных задач нет.</p>`}
       ${doneN ? `<p class="muted small">Сделано сегодня: ${doneN}</p>` : ""}</section>
@@ -589,6 +592,7 @@ function renderStudy() {
     };
   });
   if ($("#study-tools")) $("#study-tools").onclick = () => openNoteFromToday(d.tools_note);
+  bindThink(view, renderStudy);
 }
 
 function bindStudyRecorder(button, input) {
@@ -665,6 +669,8 @@ function finishFormHtml(doneText = "") {
       <span>из</span><input id="st-total" type="number" inputmode="numeric" min="1" max="999" placeholder="—"></div>
     <div class="field"><label for="st-mistakes">Ошибки — где и почему</label>
       <textarea id="st-mistakes" rows="2" maxlength="1500" placeholder="№2: забыл скобки при подстановке. Пусто — без ошибок"></textarea></div>
+    <div class="field"><label for="st-where">↗ Где ещё работает этот приём? <span class="muted small">— по желанию</span></label>
+      <textarea id="st-where" rows="2" maxlength="1500" placeholder="Ситуация вне учебника: быт, спорт, деньги, другой предмет"></textarea></div>
     <p class="muted small">Повторение поставит Arvix: ${LADDER_RU}.</p></div>`;
 }
 function readFinish(root) {
@@ -676,6 +682,13 @@ function readFinish(root) {
   if (total !== "") { body.correct = +correct; body.total = +total; }
   if (!mistakes && total === "") body.result = "Сделано по плану, без ошибок";
   return body;
+}
+/* «Где ещё?» из итога занятия — практика переноса одним касанием (D69). Ошибка тут не мешает итогу. */
+async function saveTransfer(root, topic) {
+  const where = root.querySelector("#st-where")?.value.trim();
+  if (!where) return false;
+  try { await thinkApi({ op: "start", kind: "transfer", topic, answers: { where }, finish: true }); return true; }
+  catch (err) { toast("«Где ещё?» не записано: " + err.message); return false; }
 }
 function recordToast(step) {
   const due = step.review === "mastered" ? "тема закреплена" : step.review_due ? "повтор " + relDay(step.review_due, state.data?.date || step.review_due) : "";
@@ -694,6 +707,7 @@ function openStudy(id, topicOverride = "") {
   let at = Math.min(+(localStorage.getItem(key) || 0), steps.length);
   let finishing = !steps.length || at >= steps.length;
   let topic = null, timer;
+  const recall = (state.data?.practice?.habits || []).some((h) => h.key === "explain" && h.active);  // D69: привычка «Объясни по памяти»
   const setAt = (n) => { at = Math.max(0, Math.min(n, steps.length)); localStorage.setItem(key, String(at)); };
   const focus = () => { const f = state.data?.focus; return f && f.task_id === id ? f : null; };
   const left = (f) => {
@@ -708,6 +722,8 @@ function openStudy(id, topicOverride = "") {
       <div><h2>${esc(t.title)}</h2>
         <button class="chip study-topic-chip" id="st-topic">Тема: ${esc(topic?.title || "…")} ✎</button></div>
       ${last ? `<p class="muted small">${esc(last)}</p>` : ""}
+      ${recall && !finishing ? `<div class="think-cue">🗣 Первые 3–5 минут — по памяти: что помнишь о «${esc(topic?.title || t.title)}»? Потом открывай материал.
+        <button class="link small" data-st="recall">Записать, что помню →</button></div>` : ""}
       ${f ? `<div class="study-timer">${f.paused_at ? "Пауза" : "Фокус"} · <b id="st-left">${left(f)}</b></div>`
           : t.status === "planned" ? `<button class="pill" data-st="start">${icon("play")} Таймер ${hm(t.duration_min)}</button>` : ""}
       ${error ? `<p role="alert" class="study-error">${esc(error)}</p>` : ""}
@@ -753,6 +769,7 @@ function openStudy(id, topicOverride = "") {
     if (op === "finish") { finishing = true; return draw(); }
     if (op === "help") return openStudyHelp({ taskId: id, topic: topic?.title, back: () => openStudy(id, topicOverride) });
     if (op === "guide") { askGuide(t); return; }
+    if (op === "recall") { startPractice("explain", { topic: topic?.title || t.title }, () => {}); return; }
     button.disabled = true;
     try {
       if (op === "start") {
@@ -769,6 +786,7 @@ function openStudy(id, topicOverride = "") {
         const body = { action: "record", topic: topic.title, revision: topic.revision, close: true, ...readFinish(sheet) };
         const clear = draftSubmitted(...STUDY_RESULT_FIELDS.map((selector) => sheet.querySelector(selector)));
         const r = await studyApi(body, id);
+        await saveTransfer(sheet, topic.title);
         clear();
         if (focus()) await api("focus/stop", { json: {} }).catch(() => null);
         localStorage.removeItem(key);
@@ -886,6 +904,8 @@ async function openStudyCourse(title, back = null) {
         <button class="btn primary" data-course-action="attempt">Отправить попытку</button>` : ""}
       ${course.stage === "reflection" && active ? `<label class="field">Какое правило сработало и как проверить себя?
         <textarea id="course-reflection" rows="3" maxlength="2000" placeholder="Объясни своими словами"></textarea></label>
+        <label class="field">↗ Где ещё применю это? <span class="muted small">— по желанию</span>
+        <textarea id="st-where" rows="2" maxlength="1500" placeholder="Ситуация вне учебника"></textarea></label>
         <label><input id="course-save-note" type="checkbox"> Записать мой вывод в Obsidian</label>
         <button class="btn primary" data-course-action="reflection">Сохранить вывод и завершить шаг</button>` : ""}
       ${course.stage === "done" ? `<section class="card"><h3>Маршрут пройден</h3><p>Попытки и выводы сохранены. Повторение появится в списке тем.</p>
@@ -938,7 +958,14 @@ async function openStudyCourse(title, back = null) {
     const input = root.querySelector("#course-attempt, #course-reflection");
     const text = input?.value.trim() || "";
     const clear = draftSubmitted(input);
-    if (op === "reflection") return mutate(op, { text, save_note: root.querySelector("#course-save-note").checked }, clear);
+    if (op === "reflection") {  // «где ещё?» пишется, только если вывод принят и шаг пройден
+      const where = root.querySelector("#st-where")?.value.trim() || "", before = snapshot.course.index;
+      await mutate(op, { text, save_note: root.querySelector("#course-save-note").checked }, clear);
+      if (where && snapshot.course.index !== before) {
+        thinkApi({ op: "start", kind: "transfer", topic: title, answers: { where }, finish: true }).catch((err) => toast("«Где ещё?» не записано: " + err.message));
+      }
+      return;
+    }
     if (op === "attempt") {
       if (!text && !uploadPhoto && !snapshot.course.last_input?.photo) return toast("Напиши ход или добавь фото");
       button.disabled = true;
@@ -980,6 +1007,7 @@ function openStudyRecord(topic = "") {
       try {
         const opened = await studyApi({ action: "open", topic: name });
         const r = await studyApi({ action: "record", topic: opened.title, revision: opened.revision, ...readFinish(root) });
+        await saveTransfer(root, opened.title);
         clear(); notify("success"); recordToast(r); closeSheet(); load(state.tab);
       } catch (err) { e.target.disabled = false; toast(err.message); }
     };
@@ -1027,6 +1055,329 @@ function openTopic(title) {
       } catch (err) { toast(err.message); }
     };
   });
+}
+
+/* --- Мышление (D69): практики руками, привычки по одной, «сам → пауза → вернись», перерыв после фокуса ---
+ * Решает код (arvix/thinking.py): что предложить сегодня, держится ли привычка, когда вернуться. Здесь — только экран. */
+const THINK_ICON = { transfer: "↗", explain: "🗣", cycle: "⏸", dump: "🗑", hypothesis: "🔬", thinker: "🏛" };
+const RESULT_RU = { yes: "Сбылось", no: "Не сбылось", unknown: "Непонятно" };
+const thinkKind = (key) => (state.data?.practice?.kinds || []).find((k) => k.key === key) || { fields: [], title: key };
+const clock = (iso) => String(iso || "").slice(11, 16);
+const ddmm = (iso) => iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : "";
+
+async function thinkApi(body) {
+  const r = await api("thinking", { json: body });
+  if (state.data) { state.data.practice = r; state.data.break = r.break; }
+  return r;
+}
+
+function practiceState(e) {
+  if (e.kind === "cycle" && e.pause_until && !e.answers.second) {
+    return new Date(e.pause_until).getTime() > Date.now() ? `пауза до ${clock(e.pause_until)}` : "пора вернуться";
+  }
+  if (e.filled && (e.kind === "hypothesis" || e.kind === "thinker")) return e.due ? "пора проверить" : "ждёт проверки";
+  return e.answers && Object.values(e.answers).some(Boolean) ? "начата" : "не начата";
+}
+
+function practiceLine(e) {  // строка в списке: условие или первая своя мысль — и где практика сейчас
+  const what = plainText(e.prompt || Object.values(e.answers || {}).find(Boolean) || "");
+  return (what ? (what.length > 90 ? what.slice(0, 88) + "…" : what) + " · " : "") + practiceState(e);
+}
+
+function thinkOfferHtml(item, n, compact = false) {
+  const act = item.type === "habit"
+    ? `<button class="pill primary" data-think-habit="${esc(item.kind)}" data-status="active">Беру</button><button class="pill" data-think-habit="${esc(item.kind)}" data-status="later">Позже</button>`
+    : item.type === "check" ? `<button class="pill primary" data-think-open="${esc(item.id)}">Проверить</button>`
+    : `<button class="pill primary" data-think-offer="${n}">${compact ? "Сделать" : "Сделать · " + thinkKind(item.kind).minutes + " мин"}</button>`;
+  return `<div class="think-offer"><p>${richInline(item.text)}</p><div class="pills">${act}</div></div>`;
+}
+
+function thinkCardHtml(p) {
+  if (!p) return "";
+  const open = [...(p.due || []), ...(p.open || []).filter((e) => !(p.due || []).some((d) => d.id === e.id))];
+  const habits = (p.habits || []).filter((h) => h.active);
+  return `<section class="card think-card">
+    <div class="think-head"><h3>Мышление</h3><button class="link small" id="think-how">Как это работает</button></div>
+    ${(p.offer || []).length ? `<div class="muted small">Arvix предлагает сегодня</div>${p.offer.map((x, n) => thinkOfferHtml(x, n)).join("")}` : ""}
+    ${open.length ? `<div class="think-open">${open.map((e) => `<button class="study-row" data-think-open="${esc(e.id)}">
+        <span class="think-ic" aria-hidden="true">${THINK_ICON[e.kind] || "•"}</span>
+        <span class="grow"><strong>${esc(e.title)}${e.topic ? " · " + esc(e.topic) : ""}</strong>
+          <span class="muted small">${esc(practiceLine(e))}</span></span>
+        <span class="study-go" aria-hidden="true">›</span></button>`).join("")}</div>` : ""}
+    ${habits.length ? `<div class="think-habits">${habits.map((h) => `<span class="chip ${h.holds ? "green" : ""}" title="${esc(h.cue)}">${esc(h.title)} · ${h.days} из 7 дн${h.holds ? " · держится" : ""}</span>`).join("")}</div>` : ""}
+    ${p.calibration_text ? `<p class="muted small">Прогнозы: ${esc(p.calibration_text)}</p>` : ""}
+    <div class="think-acts">${(p.kinds || []).map((k) => `<button class="think-act" data-think-kind="${k.key}"><b>${THINK_ICON[k.key]} ${esc(k.title)}</b><span>${k.minutes} мин</span></button>`).join("")}</div>
+    <div class="think-foot">
+      <button class="link small" data-think-thinker="${esc(p.thinker.id)}">🏛 Мыслитель недели: ${esc(p.thinker.name)} — ${esc(p.thinker.principle)}</button>
+      ${p.method_note ? `<button class="link small" id="think-method">Мой метод ↗</button>` : ""}
+      ${(p.recent || []).length ? `<button class="link small" id="think-recent">Сделано · ${p.recent.length}</button>` : ""}
+    </div></section>`;
+}
+
+function bindThink(root, rerender) {
+  const p = state.data?.practice;
+  if (!p) return;
+  const run = async (button, body, done) => {
+    if (button) button.disabled = true;
+    try { const r = await thinkApi(body); notify("success"); done ? done(r) : rerender(); }
+    catch (err) { if (button) button.disabled = false; notify("error"); toast(err.message); }
+  };
+  root.querySelectorAll("[data-think-offer]").forEach((b) => { b.onclick = () => {
+    haptic();
+    const item = p.offer[+b.dataset.thinkOffer];
+    run(b, { op: "start", kind: item.kind, topic: item.topic || "", thinker: item.thinker || null, prompt: plainText(item.text) },
+      (r) => { rerender(); openPractice(r.started, rerender); });
+  }; });
+  root.querySelectorAll("[data-think-habit]").forEach((b) => { b.onclick = () => {
+    haptic();
+    run(b, { op: "habit", kind: b.dataset.thinkHabit, status: b.dataset.status }, () => {
+      toast(b.dataset.status === "active" ? "Привычка взята — Arvix будет звать по поводу" : "Ок, предложу позже"); rerender();
+    });
+  }; });
+  root.querySelectorAll("[data-think-open]").forEach((b) => { b.onclick = () => { haptic(); openPractice(b.dataset.thinkOpen, rerender); }; });
+  root.querySelectorAll("[data-think-kind]").forEach((b) => { b.onclick = () => { haptic(); startPractice(b.dataset.thinkKind, {}, rerender); }; });
+  root.querySelectorAll("[data-think-thinker]").forEach((b) => { b.onclick = () => { haptic(); openThinker(b.dataset.thinkThinker, rerender); }; });
+  const how = root.querySelector("#think-how"); if (how) how.onclick = () => openThinkHow(rerender);
+  const method = root.querySelector("#think-method"); if (method) method.onclick = () => openNoteFromToday(p.method_note);
+  const recent = root.querySelector("#think-recent"); if (recent) recent.onclick = () => openThinkRecent();
+}
+
+/* Новая практика: тема и вопрос — по желанию. Мыслитель — свой экран с эпизодом и источником. */
+function startPractice(kind, { topic = "", prompt = "" } = {}, rerender = () => {}) {
+  if (kind === "thinker") return openThinker(state.data?.practice?.thinker?.id, rerender);
+  const k = thinkKind(kind);
+  const ask = kind === "cycle" ? "Задача" : kind === "hypothesis" || kind === "dump" ? "" : "Тема";
+  if (!ask) return thinkApi({ op: "start", kind, topic, prompt }).then((r) => { rerender(); openPractice(r.started, rerender); }).catch((err) => toast(err.message));
+  openSheet(`<form class="think-sheet" id="th-new"><h2>${THINK_ICON[kind]} ${esc(k.title)}</h2><p>${esc(k.lead)}</p>
+    <div class="field"><label for="th-what">${ask}</label>
+      ${kind === "cycle" ? `<textarea id="th-what" rows="3" maxlength="700" required placeholder="Условие или где застрял: «№18, найти угол»">${esc(prompt)}</textarea>`
+        : `<input id="th-what" maxlength="160" list="known-study-topics" value="${esc(topic)}" placeholder="Например: Физика: закон Ома">
+           <datalist id="known-study-topics">${(state.data?.study_topics || []).map((t) => `<option value="${esc(t.title)}"></option>`).join("")}</datalist>`}</div>
+    <button class="btn primary">Начать</button></form>`, (root) => {
+    const [field] = bindDrafts(root, ["think-new", kind], "#th-what");
+    root.querySelector("#th-new").onsubmit = async (e) => {
+      e.preventDefault();
+      const value = field.value.trim();
+      if (kind === "cycle" && value.split(/\s+/).length < 2) { toast("Опиши задачу хотя бы парой слов"); return; }
+      const clear = draftSubmitted(field);
+      try {
+        const r = await thinkApi({ op: "start", kind, topic: kind === "cycle" ? topic : value, prompt: kind === "cycle" ? value : prompt });
+        clear(); rerender(); openPractice(r.started, rerender);
+      } catch (err) { toast(err.message); }
+    };
+  });
+}
+
+function findPractice(id) {
+  const p = state.data?.practice || {};
+  return [...(p.due || []), ...(p.open || []), ...(p.recent || [])].find((e) => e.id === id);
+}
+
+function practiceFieldHtml(f, value) {
+  const label = `<label for="th-f-${f.key}">${esc(f.label)}${f.required ? "" : ' <span class="muted small">— по желанию</span>'}</label>`;
+  if (f.type === "percent") return `<div class="field">${label}<input id="th-f-${f.key}" data-field="${f.key}" type="number" inputmode="numeric" min="1" max="99" value="${esc(value)}" placeholder="70"></div>`;
+  if (f.type === "date") return `<div class="field">${label}<input id="th-f-${f.key}" data-field="${f.key}" type="date" min="${esc(state.data?.date || "")}" value="${esc(value)}"></div>`;
+  return `<div class="field">${label}<textarea id="th-f-${f.key}" data-field="${f.key}" rows="${f.key === "dump" ? 6 : 3}" maxlength="3000" placeholder="${esc(f.hint)}">${esc(value)}</textarea></div>`;
+}
+
+/* Экран практики. Цикл идёт в три шага: первая мысль → пауза (таймер, без ленты) → второй ход. Остальное — одна форма. */
+function openPractice(id, rerender = () => {}) {
+  const e = findPractice(id);
+  if (!e) { toast("Практика не найдена — обнови экран"); return; }
+  const k = thinkKind(e.kind);
+  let timer;
+  const t = e.thinker_view;
+  const pausing = e.kind === "cycle" && e.pause_until && !e.answers.second && new Date(e.pause_until).getTime() > Date.now();
+  const stage = e.closed_day ? "done" : e.kind !== "cycle" ? (e.filled && (e.kind === "hypothesis" || e.kind === "thinker") ? "check" : "form")
+    : !e.answers.first ? "first" : pausing ? "pause" : !e.answers.second && !e.pause_until ? "pause-pick" : "second";
+  const fields = k.fields.filter((f) => stage === "first" ? !f.second : stage === "second" ? f.second : true);
+  const dueDay = e.kind === "hypothesis" ? e.answers.check : e.filled_day ? new Date(new Date(e.filled_day).getTime() + 7 * 864e5).toISOString().slice(0, 10) : "";
+  const due = Boolean(e.due || (dueDay && dueDay <= (state.data?.date || "")));
+  const resultButtons = `<div class="pills">${Object.entries(RESULT_RU).map(([r, label]) => `<button class="pill${r === "yes" ? " primary" : ""}" data-result="${r}">${label}</button>`).join("")}</div>`;
+  const resultForm = `<div class="field"><label for="th-result">${esc(k.check || "Что вышло?")}</label><textarea id="th-result" rows="3" maxlength="2000" placeholder="Что вышло и оставить ли приём"></textarea></div>
+        <button class="btn primary" data-th="result">Записать итог</button>`;
+  const body = stage === "done" ? `<section class="card"><p><b>Записано${e.result ? " · " + esc(RESULT_RU[e.result] || e.result) : ""}.</b></p>
+        ${k.fields.filter((f) => e.answers[f.key]).map((f) => `<p><b>${esc(f.label)}:</b> ${esc(e.answers[f.key])}${f.type === "percent" ? " %" : ""}</p>`).join("")}
+        ${e.note_path ? `<button class="link small" id="th-note">Открыть в заметках ↗</button>` : ""}</section>`
+    : stage === "pause-pick" ? `<p class="think-quote">Первая мысль: «${esc(e.answers.first)}»</p>
+        <p>Теперь пауза — ты вернёшься к этой же задаче со свежей головой. Встань, вода, окно или лёгкое дело руками. Без ленты и без новой информации.</p>
+        <div class="pills">${(state.data?.practice?.pauses || [5, 10, 20]).map((m) => `<button class="pill${m === 10 ? " primary" : ""}" data-pause="${m}">Пауза ${m} мин</button>`).join("")}</div>
+        <button class="link small" data-th="back">Вернуться без паузы →</button>`
+    : stage === "pause" ? `<div class="think-pause"><div class="think-ring" id="th-left">--:--</div>
+        <p>Пауза. Встань, вода, окно. Голова дорабатывает задачу сама — не мешай ей лентой.</p>
+        <p class="muted small">Напомню в Telegram, когда пора вернуться.</p></div>
+        <button class="link small" data-th="back">Вернуться раньше →</button>`
+    : stage === "check" && e.kind === "hypothesis" ? `<p class="think-quote">«${esc(e.answers.claim)}» · уверенность ${esc(e.answers.confidence)} %</p>
+        <p><b>Опровергло бы:</b> ${esc(e.answers.counter)}</p>
+        ${due ? `<p><b>Срок проверки пришёл. Сбылось?</b></p>${resultButtons}` : `<p class="muted small">Проверка ${ddmm(e.answers.check)} — Arvix спросит сам.</p>
+        <details><summary>Узнал раньше?</summary>${resultButtons}</details>`}`
+    : stage === "check" ? `<p><b>Опыт:</b> ${esc(e.answers.experiment)}</p>
+        ${due ? resultForm : `<p class="muted small">Опыт идёт до ${ddmm(dueDay)} — потом Arvix спросит, что вышло.</p><details><summary>Закончил раньше?</summary>${resultForm}</details>`}`
+    : `${stage === "second" ? `<p class="think-quote">Первая мысль: «${esc(e.answers.first)}»</p>` : ""}
+        ${fields.map((f) => practiceFieldHtml(f, e.answers[f.key] || "")).join("")}
+        <button class="btn primary" data-th="save">${stage === "first" ? "Записать и сделать паузу" : e.kind === "hypothesis" ? "Записать гипотезу" : e.kind === "thinker" ? "Начать опыт на неделю" : "Записать"}</button>`;
+  openSheet(`<div class="think-sheet" data-practice="${esc(e.id)}">
+    <h2>${THINK_ICON[e.kind]} ${esc(k.title)}${e.topic && e.kind !== "thinker" ? ` · <span class="muted">${esc(e.topic)}</span>` : ""}</h2>
+    ${e.prompt ? `<p class="think-prompt">${richInline(e.prompt)}</p>` : `<p>${esc(k.lead)}</p>`}
+    ${t ? `<section class="card think-thinker"><b>${esc(t.name)}</b> <span class="muted small">${esc(t.years)}</span><p>${esc(t.episode)}</p>
+      <p class="muted small">Источник: ${esc(t.source)} · пример опыта: ${esc(t.experiment)}</p></section>` : ""}
+    ${body}
+    <details class="muted small"><summary>Почему это работает</summary><p>${esc(k.why)}</p></details>
+    <div class="pills">${stage !== "done" ? `<button class="pill" data-th="chat">Обсудить с Arvix</button><button class="pill danger" data-th="drop">Бросить</button>` : ""}
+      <button class="pill" data-th="close">Закрыть</button></div></div>`, (root) => {
+    const inputs = [...root.querySelectorAll("[data-field]")];
+    bindDrafts(root, ["think", e.id, stage], ...inputs.map((el) => "#" + el.id));
+    const reopen = () => { rerender(); if (!$("#sheet").classList.contains("hidden")) openPractice(e.id, rerender); };
+    const send = async (button, payload, after = reopen) => {
+      button.disabled = true;
+      try { await thinkApi(payload); notify("success"); after(); }
+      catch (err) { button.disabled = false; notify("error"); toast(err.message); }
+    };
+    root.querySelectorAll("[data-pause]").forEach((b) => { b.onclick = () => send(b, { op: "pause", id: e.id, minutes: +b.dataset.pause }); });
+    root.querySelectorAll("[data-result]").forEach((b) => { b.onclick = () => send(b, { op: "close", id: e.id, result: b.dataset.result }, () => {
+      const p = state.data.practice; toast("Записал" + (p.calibration_text ? " · " + p.calibration_text : "")); closeSheet(); rerender();
+    }); });
+    if (stage === "pause") {
+      const tick = () => {
+        const left = Math.max(0, new Date(e.pause_until).getTime() - Date.now()), el = root.querySelector("#th-left");
+        if (!el || !el.isConnected) return clearInterval(timer);
+        el.textContent = `${String(Math.floor(left / 60000)).padStart(2, "0")}:${String(Math.floor(left % 60000 / 1000)).padStart(2, "0")}`;
+        if (!left) { clearInterval(timer); notify("success"); openPractice(e.id, rerender); }
+      };
+      tick(); timer = setInterval(tick, 1000);
+    }
+    const note = root.querySelector("#th-note"); if (note) note.onclick = () => openNoteFromToday(e.note_path);
+    root.querySelectorAll("[data-th]").forEach((b) => { b.onclick = async () => {
+      haptic();
+      const op = b.dataset.th;
+      if (op === "close") { clearInterval(timer); closeSheet(); return; }
+      if (op === "back") { clearInterval(timer); return openPracticeSecond(e.id, rerender); }
+      if (op === "chat") {
+        const said = k.fields.filter((f) => e.answers[f.key]).map((f) => `${f.label}: ${e.answers[f.key]}`).join("\n");
+        state.chatDraft = `Практика «${k.title}»${e.topic ? " · " + e.topic : ""}${e.prompt ? "\n" + plainText(e.prompt) : ""}${said ? "\n" + said : ""}\n— `;
+        clearInterval(timer); closeSheet(); setTab("chat"); return;
+      }
+      if (op === "drop") {
+        if (!confirm("Бросить практику? Записанное останется в журнале.")) return;
+        return send(b, { op: "close", id: e.id, outcome: "dropped" }, () => { closeSheet(); rerender(); });
+      }
+      if (op === "result") {
+        const field = root.querySelector("#th-result"), clear = draftSubmitted(field);
+        return send(b, { op: "close", id: e.id, result: field.value.trim() }, () => { clear(); toast("Итог опыта записан"); closeSheet(); rerender(); });
+      }
+      if (op === "save") {
+        const answers = Object.fromEntries(inputs.map((el) => [el.dataset.field, el.value.trim()]));
+        const missing = fields.find((f) => f.required && !answers[f.key]);
+        if (missing) { toast(`Заполни: «${missing.label}»`); return; }
+        const clear = draftSubmitted(...inputs);
+        return send(b, { op: "answers", id: e.id, answers, finish: true }, () => {
+          clear();
+          const now = findPractice(e.id);
+          if (now && now.closed_day) { toast("Записал" + (now.note_path ? " в журнал мышления" : "")); closeSheet(); rerender(); }
+          else reopen();
+        });
+      }
+    }; });
+  });
+}
+
+/* «Вернуться раньше»: паузы не было или она не кончилась — второй ход всё равно можно записать. */
+function openPracticeSecond(id, rerender) {
+  const e = findPractice(id);
+  if (!e) return;
+  e.pause_until = e.pause_until && new Date(e.pause_until).getTime() <= Date.now() ? e.pause_until : new Date(Date.now() - 1000).toISOString();
+  openPractice(id, rerender);
+}
+
+function openThinker(id, rerender = () => {}) {
+  const p = state.data?.practice || {};
+  const list = p.thinkers || [];
+  const t = list.find((x) => x.id === id) || p.thinker;
+  if (!t) return;
+  openSheet(`<div class="think-sheet"><h2>🏛 ${esc(t.name)} <span class="muted small">${esc(t.years)}</span></h2>
+    <p>${esc(t.episode)}</p><p class="muted small">Источник: ${esc(t.source)}</p>
+    <section class="card"><p><b>Приём:</b> ${esc(t.principle)}</p><p class="muted small">Тренирует: ${esc(t.trains)} · пример опыта: ${esc(t.experiment)}</p></section>
+    <p class="muted small">Не биография, а приём: своими словами → где он в твоей жизни → опыт на 7 дней. Через неделю Arvix спросит, что вышло.</p>
+    <button class="btn primary" id="th-take">Взять опыт на неделю</button>
+    <details><summary>Другие мыслители · ${list.length}</summary>${list.map((x) => `<button class="study-row" data-other="${esc(x.id)}"><span class="grow"><strong>${esc(x.name)}</strong><span class="muted small">${esc(x.principle)}</span></span></button>`).join("")}</details>
+    <button class="pill" id="th-close">Закрыть</button></div>`, (root) => {
+    root.querySelector("#th-close").onclick = closeSheet;
+    root.querySelectorAll("[data-other]").forEach((b) => { b.onclick = () => openThinker(b.dataset.other, rerender); });
+    root.querySelector("#th-take").onclick = async (ev) => {
+      ev.target.disabled = true;
+      try { const r = await thinkApi({ op: "start", kind: "thinker", thinker: t.id, topic: t.name }); rerender(); openPractice(r.started, rerender); }
+      catch (err) { ev.target.disabled = false; toast(err.message); }
+    };
+  });
+}
+
+function openThinkHow(rerender) {
+  const p = state.data?.practice || {};
+  openSheet(`<div class="think-sheet"><h2>Как это работает</h2>
+    <p>Arvix учит думать не лекциями, а ходами, которые ты делаешь сам: 2–25 минут, по поводу из твоего дня. Всё доступно сразу —
+    кнопками. Сам Arvix зовёт к одной привычке за раз и предлагает следующую, только когда прошлая держится (столько-то дней из 7).
+    Ни очков, ни уровней — только что сделано.</p>
+    ${(p.habits || []).map((h) => { const k = thinkKind(h.key); return `<section class="card"><b>${THINK_ICON[h.key]} ${esc(h.title)}</b> <span class="muted small">· ${esc(h.cue)} · держится от ${h.target} дн из 7</span>
+      <p class="small">${esc(k.lead)}</p><details class="small muted"><summary>Почему работает</summary><p>${esc(k.why)}</p></details>
+      <div class="pills">${h.active ? `<span class="chip ${h.holds ? "green" : ""}">${h.days} из 7 дн${h.holds ? " · держится" : ""}</span><button class="pill" data-hb="${h.key}" data-st="paused">Пауза</button>`
+        : `<button class="pill" data-hb="${h.key}" data-st="active">Взять привычку</button>`}</div></section>`; }).join("")}
+    <section class="card"><b>Мой метод</b><p class="small">Правила, которые ты принял. Ретро раз в неделю может предложить одно новое — только с доказательством из журнала; решаешь ты.</p>
+      ${(p.rules || []).map((r) => `<div class="think-rule"><span>${esc(r.text)}${r.status === "proposed" ? ' <span class="chip yellow">предложено</span>' : ""}</span>
+        ${r.status === "proposed" ? `<button class="pill" data-rule="${r.id}" data-st="active">Берём</button><button class="pill" data-rule="${r.id}" data-st="rejected">Нет</button>`
+          : `<button class="link small" data-rule="${r.id}" data-st="retired">Убрать</button>`}</div>`).join("") || '<p class="muted small">Пока нет правил.</p>'}
+      <div class="field"><input id="th-rule" maxlength="300" placeholder="Своё правило: «трудное — сначала 15 минут сам»"></div>
+      <button class="pill" id="th-rule-add">Добавить правило</button></section>
+    <button class="pill" id="th-close">Закрыть</button></div>`, (root) => {
+    const again = () => { rerender(); openThinkHow(rerender); };
+    const send = async (b, body) => { b.disabled = true; try { await thinkApi(body); notify("success"); again(); } catch (err) { b.disabled = false; toast(err.message); } };
+    root.querySelector("#th-close").onclick = closeSheet;
+    root.querySelectorAll("[data-hb]").forEach((b) => { b.onclick = () => send(b, { op: "habit", kind: b.dataset.hb, status: b.dataset.st }); });
+    root.querySelectorAll("[data-rule]").forEach((b) => { b.onclick = () => send(b, { op: "rule", id: b.dataset.rule, status: b.dataset.st }); });
+    const [field] = bindDrafts(root, ["think-rule"], "#th-rule");
+    root.querySelector("#th-rule-add").onclick = (ev) => { const v = field.value.trim(); if (!v) return toast("Напиши правило"); draftSubmitted(field)(); send(ev.target, { op: "rule_add", text: v }); };
+  });
+}
+
+function openThinkRecent() {
+  const p = state.data?.practice || {};
+  openSheet(`<div class="think-sheet"><h2>Сделано</h2>${(p.recent || []).map((e) => `<section class="card"><p class="muted small">${ddmm(e.closed_day)} · ${esc(e.title)}${e.topic ? " · " + esc(e.topic) : ""}</p>
+    ${Object.entries(e.answers).filter(([, v]) => v).map(([key, v]) => `<p><b>${esc((thinkKind(e.kind).fields.find((f) => f.key === key) || {}).label || key)}:</b> ${esc(v)}</p>`).join("")}
+    ${e.result ? `<p><b>Итог:</b> ${esc(RESULT_RU[e.result] || e.result)}</p>` : ""}</section>`).join("")}
+    <button class="pill" id="th-close">Закрыть</button></div>`, (root) => { root.querySelector("#th-close").onclick = closeSheet; });
+}
+
+/* «Сегодня»: перерыв после фокуса и одна практика дня — коротко, полный блок — во вкладке «Обучение». */
+let breakTimer;
+function todayThinkHtml(d) {
+  let html = "";
+  const b = d.break;
+  if (b && new Date(b.until).getTime() > Date.now() - 60000) {
+    html += `<div class="card think-break" id="think-break" data-until="${esc(b.until)}"><div><b>Перерыв · <span id="break-left">${b.minutes}:00</span></b>
+      <div class="muted small">После ${hm(b.worked)} над «${esc(b.title)}». Встань, вода, окно — без ленты. Вернуться ${clock(b.until)}.</div></div>
+      <button class="pill" id="break-skip">Пропустить</button></div>`;
+  }
+  const p = d.practice;
+  const back = p && (p.open || []).find((e) => (p.returns || []).includes(e.id));
+  if (back) html += `<button class="card think-mini" data-think-open="${esc(back.id)}"><span class="muted small">⏸ Пауза кончилась</span><strong>Вернись к «${esc(back.prompt || back.topic)}»</strong></button>`;
+  else if (p && (p.offer || []).length) html += `<div class="card think-mini"><span class="muted small">🧠 Мышление</span>${thinkOfferHtml(p.offer[0], 0, true)}</div>`;
+  return html;
+}
+
+function bindTodayThink(root) {
+  clearInterval(breakTimer);
+  const card = root.querySelector("#think-break");
+  if (card) {
+    const until = new Date(card.dataset.until).getTime();
+    const step = () => {
+      const left = Math.max(0, until - Date.now()), el = root.querySelector("#break-left");
+      if (!el || !el.isConnected) return clearInterval(breakTimer);
+      el.textContent = `${Math.floor(left / 60000)}:${String(Math.floor(left % 60000 / 1000)).padStart(2, "0")}`;
+      if (!left) { clearInterval(breakTimer); notify("success"); el.textContent = "пора вернуться"; }
+    };
+    step(); breakTimer = setInterval(step, 1000);
+    root.querySelector("#break-skip").onclick = async () => { try { await thinkApi({ op: "break_end" }); load("today"); } catch (err) { toast(err.message); } };
+  }
+  bindThink(root, () => load(state.tab));
 }
 
 let focusTimer;

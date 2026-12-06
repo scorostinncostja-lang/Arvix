@@ -13,7 +13,9 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
+from arvix import initiative, thinking
 from arvix.config import parse_hhmm
+from arvix.telegram import practice as practice_tg
 from arvix.telegram import templates as tpl
 from arvix.telegram.api import TelegramError
 
@@ -21,6 +23,8 @@ log = logging.getLogger("arvix.scheduler")
 BRIEF_WINDOW = timedelta(hours=3)
 CHECK_WINDOW = timedelta(hours=3)
 RETRY_AFTER = timedelta(hours=1)
+PRACTICE_WINDOW = timedelta(hours=4)
+PRACTICE_EVERY = timedelta(minutes=10)  # повод для практики дня ищем не чаще — на каждом тике в 5 с это лишнее
 
 
 class Scheduler:
@@ -59,11 +63,13 @@ class Scheduler:
         # возвращения идёт без стены напоминаний: брифинг, отбой и разбор (02-MECHANICS §8).
         full = silent_days == 0 or (back and silent_days == 1)
         if not quiet:
+            self.returns(now)  # паузу и перерыв человек начал сам — «вернись» приходит в любом режиме, кроме ночи
             if full and not red:  # в 🟥 план — одна маленькая вещь: напоминаний о задачах нет
                 self.reminders(now)
                 self.midday(now)
                 self.initiative(now)
                 self.curiosity(now)
+                self.practice(now)
             if full or back:
                 self.bedtime(now, gentle=red)
             self.brief(now, prefix=tpl.IGNORE_DAY2 if silent_days == 1 and not back else "")
@@ -74,11 +80,55 @@ class Scheduler:
     def _once(self, key: str, when: datetime, now: datetime, window: timedelta) -> bool:
         return when <= now < when + window and not self.core.sent(key)
 
+    def returns(self, now: datetime) -> None:
+        """D69: «вернись» после паузы «сам → пауза → вернись» и после перерыва за фокусом. Один раз, не ночью."""
+        core = self.core
+        if initiative.quiet_hours(core, now):
+            return
+        for e in thinking.returns_due(core, now):
+            key = f"th-return:{e['id']}"
+            if not core.sent(key):
+                try:
+                    practice_tg.send_return(self.bot, e, key)
+                except TelegramError as exc:
+                    log.warning("возврат к задаче не отправлен: %s", exc)
+        brk = thinking.break_view(core, now)
+        if not brk or datetime.fromisoformat(brk["until"]) > now:
+            return
+        thinking.end_break(core)
+        key = f"break:{brk['until'][:16]}"
+        if brk["open"] and not core.store.kv_get("focus") and not core.sent(key):
+            try:
+                self.bot.send(f"⏱ Перерыв всё. Вернись к «{brk['title']}» — или закрой блок, если он сделан.", key=key)
+            except TelegramError as exc:
+                log.warning("конец перерыва не отправлен: %s", exc)
+
+    def practice(self, now: datetime) -> None:
+        """Практика дня (D69): одно дело по поводу из журнала (была учёба — «где ещё?»), проверка в срок или следующая
+        привычка. Повода нет — сообщения нет. Гигиена — как у инициативы: не ночью, не в фокусе, не посреди разговора."""
+        core = self.core
+        when = self._when("thinking")
+        key = f"think:{now.date().isoformat()}"
+        if not when or not (when <= now < when + PRACTICE_WINDOW) or core.sent(key):
+            return
+        last = core.store.kv_get(thinking.TRIED)
+        if last and now - datetime.fromisoformat(last) < PRACTICE_EVERY:
+            return
+        core.store.kv_set(thinking.TRIED, now.isoformat())
+        if initiative.blocked(core, now) or thinking.break_view(core, now):
+            return
+        items = thinking.pick(core, now)
+        if not items:
+            return
+        initiative.remember(core, now, [])  # следующая инициатива — не раньше чем через GAP_MIN
+        try:
+            practice_tg.offer(self.bot, items, key)
+        except TelegramError as exc:
+            log.warning("практика дня не отправлена: %s", exc)
+
     def initiative(self, now: datetime) -> None:
         """Повод написать первым (D59): блок прошёл молча, тема снова уезжает. Повод и гигиену проверяет код
         (arvix/initiative.py), слова и решение «стоит ли» — голова. Квоты нет, есть интервал GAP_MIN."""
-        from arvix import initiative
-
         if initiative.blocked(self.core, now):
             return
         keys, lines = initiative.reasons(self.core, now)
@@ -128,7 +178,7 @@ class Scheduler:
             go = f"rem0:{task.id}:{task.start}"
             if start <= now < start + timedelta(minutes=10) and task.status == "planned" and not core.sent(go):
                 if not self.bot.on_block_start(task, key=go):  # шаги «что и чем» (D62) — вместе с «Блок пошёл»
-                    self.bot.send(tpl.reminder_start(task), key=go)
+                    self.bot.send(tpl.reminder_start(task) + thinking.block_cue(core, task), key=go)
             check = f"remend:{task.id}"
             if end <= now < end + CHECK_WINDOW and not core.sent(check):
                 self.bot.send(tpl.reminder_check(task), tpl.task_buttons_check(task.id), key=check)
